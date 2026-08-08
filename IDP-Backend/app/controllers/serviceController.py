@@ -1,8 +1,10 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.db.dependencies import get_db
-from app.schemas.service import CreateServiceRequest
+from app.schemas.service import CreateServiceRequest, GenerateServiceRequest
+from app.services.generator import GENERATED_DIR, generate_fastapi_service
 from app.services.service import create_service
 
 router = APIRouter()
@@ -16,4 +18,28 @@ def create_service_endpoint(
     return create_service(
         db=db,
         payload=payload,
+    )
+
+
+@router.post("/services/generate")
+def generate_service_endpoint(
+    payload: GenerateServiceRequest,
+):
+    zip_path = generate_fastapi_service(payload.name)
+    return {
+        "service_name": payload.name,
+        "download_url": f"/services/download/{payload.name}",
+        "zip_path": str(zip_path),
+    }
+
+
+@router.get("/services/download/{service_name}")
+def download_service_zip(service_name: str):
+    zip_path = GENERATED_DIR / f"{service_name}.zip"
+    if not zip_path.exists():
+        raise HTTPException(status_code=404, detail="Generated service zip not found")
+    return FileResponse(
+        path=str(zip_path),
+        filename=f"{service_name}.zip",
+        media_type="application/zip",
     )
