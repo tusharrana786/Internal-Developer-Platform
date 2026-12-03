@@ -28,15 +28,22 @@ The generated app serves `/health` on port `8000`. The Deployment references `au
 
 ## Run locally
 
-Use Python 3.12, Node.js 22.13 or later in the 22.x line (or Node.js 24), npm, and a running local PostgreSQL instance. Commands below are for PowerShell from the repository root. Use a disposable local database and trusted inputs for this prototype.
+Use Python 3.12, Node.js 22.13 or later in the 22.x line (or Node.js 24), npm, and PostgreSQL. Commands below are for PowerShell from the repository root.
 
-Create an empty PostgreSQL database named `idp`. Copy `IDP-Backend/.env.example` to `IDP-Backend/.env` and edit `DATABASE_URL` for your local PostgreSQL user and password. Use the form `postgresql+psycopg2://USER:PASSWORD@localhost:5432/idp` and percent-encode special characters in the credentials. You can also set `DATABASE_URL` in the process environment. The database must be reachable when the backend imports the application and creates the table.
+For first-time setup, copy `IDP-Backend/.env.example` to `IDP-Backend/.env`. With Docker Compose, set `POSTGRES_PASSWORD` in that file and replace `YOUR_PASSWORD` in `DATABASE_URL` with the same password. Percent-encode special characters in the URL password.
+
+```powershell
+docker compose --env-file IDP-Backend/.env up -d --wait postgres
+```
+
+Compose starts PostgreSQL 18 and initializes the `idp` database on first startup. It binds to `127.0.0.1:5432` and stores its data in a named volume. If port `5432` is occupied, set `POSTGRES_PORT=5433` in the same `.env` and update the port in `DATABASE_URL`. To stop the container while retaining the database, run `docker compose --env-file IDP-Backend/.env down`. The image uses `POSTGRES_PASSWORD` when initializing an empty volume. Changing it afterward requires changing the password in PostgreSQL too. [Official PostgreSQL image documentation](https://hub.docker.com/_/postgres)
+
+If you already run PostgreSQL locally, create the `idp` database there and set `DATABASE_URL` to your existing connection string. The database must be reachable when the backend imports the application and creates the table.
 
 In the backend terminal:
 
 ```powershell
 Set-Location IDP-Backend
-Copy-Item .env.example .env # First-time setup only. Edit DATABASE_URL before starting Uvicorn.
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
