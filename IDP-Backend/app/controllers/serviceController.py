@@ -3,7 +3,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.db.dependencies import get_db
-from app.schemas.service import CreateServiceRequest, GenerateServiceRequest
+from app.schemas.service import CreateServiceRequest, GenerateServiceRequest, ServiceName
 from app.services.generator import GENERATED_DIR, generate_fastapi_service
 from app.services.service import create_service
 
@@ -34,9 +34,9 @@ def generate_service_endpoint(
 
 
 @router.get("/services/download/{service_name}")
-def download_service_zip(service_name: str):
+def download_service_zip(service_name: ServiceName):
     zip_path = GENERATED_DIR / f"{service_name}.zip"
-    if not zip_path.exists():
+    if zip_path.is_symlink() or not zip_path.is_file():
         raise HTTPException(status_code=404, detail="Generated service zip not found")
     return FileResponse(
         path=str(zip_path),

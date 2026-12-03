@@ -1,10 +1,15 @@
 from pathlib import Path
-import shutil
+from tempfile import TemporaryDirectory
 import textwrap
 import zipfile
 
+from pydantic import TypeAdapter
+
+from app.schemas.service import ServiceName
+
 ROOT_DIR = Path(__file__).resolve().parents[2]
 GENERATED_DIR = ROOT_DIR / "generated"
+service_name_adapter = TypeAdapter(ServiceName)
 
 
 def create_main_py(service_dir: Path, service_name: str):
@@ -100,28 +105,32 @@ def create_service_yaml(service_dir: Path, service_name: str):
     (service_dir / "service.yaml").write_text(content)
 
 def generate_fastapi_service(service_name: str) -> Path:
+    service_name = service_name_adapter.validate_python(service_name)
     service_dir = GENERATED_DIR / service_name
-
-    if service_dir.exists():
-        shutil.rmtree(service_dir)
-
-    GENERATED_DIR.mkdir(parents=True, exist_ok=True)
-    service_dir.mkdir(parents=True, exist_ok=True)
-
-    create_main_py(service_dir, service_name)
-    create_requirements(service_dir)
-    create_dockerfile(service_dir)
-    create_deployment_yaml(service_dir, service_name)
-    create_service_yaml(service_dir, service_name)
-
     zip_path = GENERATED_DIR / f"{service_name}.zip"
 
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
-        for file in service_dir.rglob("*"):
-            if file.is_file():
-                zip_file.write(
-                    file,
-                    file.relative_to(service_dir.parent)
-                )
+    GENERATED_DIR.mkdir(parents=True, exist_ok=True)
+    if service_dir.resolve() != GENERATED_DIR.resolve() / service_name or service_dir.is_symlink():
+        raise ValueError("Generated service directory must be inside the output directory")
+
+    with TemporaryDirectory(dir=GENERATED_DIR) as temporary_directory:
+        staging_dir = Path(temporary_directory) / service_name
+        staging_dir.mkdir()
+        create_main_py(staging_dir, service_name)
+        create_requirements(staging_dir)
+        create_dockerfile(staging_dir)
+        create_deployment_yaml(staging_dir, service_name)
+        create_service_yaml(staging_dir, service_name)
+
+        staged_zip = staging_dir.parent / zip_path.name
+        files = sorted(staging_dir.iterdir())
+        with zipfile.ZipFile(staged_zip, "w", zipfile.ZIP_DEFLATED) as zip_file:
+            for file in files:
+                zip_file.write(file, f"{service_name}/{file.name}")
+
+        service_dir.mkdir(exist_ok=True)
+        for file in files:
+            file.replace(service_dir / file.name)
+        staged_zip.replace(zip_path)
 
     return zip_path

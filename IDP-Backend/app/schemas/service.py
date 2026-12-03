@@ -1,4 +1,24 @@
-from pydantic import BaseModel
+from typing import Annotated
+
+from pydantic import AfterValidator, BaseModel, StringConstraints
+
+
+WINDOWS_RESERVED_NAMES = {"con", "prn", "aux", "nul"} | {
+    f"{prefix}{number}" for prefix in ("com", "lpt") for number in range(1, 10)
+}
+
+
+def reject_reserved_name(name: str) -> str:
+    if name in WINDOWS_RESERVED_NAMES:
+        raise ValueError("Service name is reserved by Windows")
+    return name
+
+
+ServiceName = Annotated[
+    str,
+    StringConstraints(max_length=63, pattern=r"^[a-z]([a-z0-9-]*[a-z0-9])?$"),
+    AfterValidator(reject_reserved_name),
+]
 
 
 class CreateServiceRequest(BaseModel):
@@ -7,5 +27,5 @@ class CreateServiceRequest(BaseModel):
 
 
 class GenerateServiceRequest(BaseModel):
-    name: str
+    name: ServiceName
     runtime: str | None = None

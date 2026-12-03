@@ -23,15 +23,16 @@ This document describes the new backend API endpoints used to generate a FastAPI
 {
   "service_name": "my-service",
   "download_url": "/services/download/my-service",
-  "zip_path": "generated/my-service.zip"
+  "zip_path": "<absolute backend directory>/generated/my-service.zip"
 }
 ```
 
 ### Notes
 
-- `name` is used as the generated service folder name and ZIP filename.
+- `name` is used as the generated service folder name and ZIP filename. It must start with a lowercase letter, contain only lowercase ASCII letters, digits, or hyphens, end with a letter or digit, and be at most 63 characters. Windows reserved device names are rejected. Invalid names return `422`.
+- Generating an existing name replaces the five scaffold files and publishes a complete replacement ZIP. Other files in that service folder are preserved and excluded from the ZIP.
 - `runtime` is currently accepted but not used for conditional generation in the current implementation.
-- The ZIP is created under the repository root in `generated/`.
+- The backend writes the service folder and ZIP under `IDP-Backend/generated/`. The current `zip_path` field contains a server-local absolute path. Clients can download the archive through `download_url`.
 
 ## 2. Download Generated ZIP
 
@@ -51,6 +52,7 @@ curl http://localhost:8000/services/download/my-service -o my-service.zip
 ### Failure
 
 - Returns `404` if the requested generated ZIP does not exist.
+- Returns `422` if the path parameter reaches the route with an invalid name.
 
 ## 3. Integration Notes
 
