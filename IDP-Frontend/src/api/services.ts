@@ -1,7 +1,17 @@
 import { axiosInstance } from "./axiosInstance";
 
+type CreatedService = {
+  id: number;
+  name: string;
+  runtime: "fastapi";
+  container_id: string;
+  container_name: string;
+  image: string;
+  health_url: string;
+};
+
 export const createService = async (payload: { name: string; runtime: string }) => {
-  const { data } = await axiosInstance.post("/services", payload);
+  const { data } = await axiosInstance.post<CreatedService>("/services", payload);
   return data;
 };
 

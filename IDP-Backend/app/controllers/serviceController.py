@@ -4,8 +4,9 @@ from sqlalchemy.orm import Session
 
 from app.db.dependencies import get_db
 from app.schemas.service import CreateServiceRequest, GenerateServiceRequest, ServiceName
+from app.services.docker import DockerError
 from app.services.generator import GENERATED_DIR, generate_fastapi_service
-from app.services.service import create_service
+from app.services.service import DuplicateServiceError, create_service
 
 router = APIRouter()
 
@@ -15,10 +16,12 @@ def create_service_endpoint(
     payload: CreateServiceRequest,
     db: Session = Depends(get_db),
 ):
-    return create_service(
-        db=db,
-        payload=payload,
-    )
+    try:
+        return create_service(db=db, payload=payload)
+    except DuplicateServiceError as exc:
+        raise HTTPException(status_code=409, detail="A service with that name already exists.") from exc
+    except DockerError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @router.post("/services/generate")

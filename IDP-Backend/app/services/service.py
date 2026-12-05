@@ -1,7 +1,14 @@
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.service import Service
 from app.schemas.service import CreateServiceRequest
+from app.services.docker import run_service
+from app.services.generator import generate_fastapi_service
+
+
+class DuplicateServiceError(Exception):
+    pass
 
 
 def create_service(
@@ -14,7 +21,25 @@ def create_service(
     )
 
     db.add(service)
-    db.commit()
-    db.refresh(service)
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        if db.query(Service.id).filter_by(name=payload.name).first() is not None:
+            raise DuplicateServiceError(payload.name) from exc
+        raise
 
-    return service
+    try:
+        archive = generate_fastapi_service(service.name)
+        with run_service(service.name, archive) as container:
+            result = {
+                "id": service.id,
+                "name": service.name,
+                "runtime": service.runtime,
+                **container,
+            }
+            db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return result

@@ -1,11 +1,16 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
 import { useCreateService } from "./hooks/useCreateService";
 import { generateService, downloadServiceZip } from "./api/services";
 
 function App() {
   const [serviceName, setServiceName] = useState("");
   const createServiceMutation = useCreateService();
+  const createError = createServiceMutation.error;
+  const createErrorDetail = isAxiosError<{ detail?: unknown }>(createError)
+    ? createError.response?.data.detail
+    : undefined;
   const generateServiceMutation = useMutation({
     mutationFn: generateService,
     onSuccess: async (data) => {
@@ -51,7 +56,7 @@ function App() {
         onClick={handleCreateService}
         disabled={createServiceMutation.status === "pending" || !serviceName.trim()}
       >
-        Create Service
+        {createServiceMutation.isPending ? "Building and starting service…" : "Create Service"}
       </button>
 
       <button
@@ -63,8 +68,19 @@ function App() {
       </button>
 
       {createServiceMutation.isError && (
-        <div style={{ color: "#b00020" }}>
-          Create service failed.
+        <div role="alert" style={{ color: "#b00020" }}>
+          {typeof createErrorDetail === "string"
+            ? createErrorDetail
+            : Array.isArray(createErrorDetail)
+              ? "Use a name of up to 63 lowercase letters, digits, or hyphens. Start with a letter and end with a letter or digit."
+              : "Create service failed."}
+        </div>
+      )}
+
+      {createServiceMutation.isSuccess && (
+        <div role="status" style={{ color: "#1b5e20" }}>
+          {createServiceMutation.data.name} is running.{" "}
+          <a href={createServiceMutation.data.health_url}>Open health endpoint</a>
         </div>
       )}
 

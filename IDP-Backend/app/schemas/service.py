@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, StringConstraints
 
@@ -22,8 +22,8 @@ ServiceName = Annotated[
 
 
 class CreateServiceRequest(BaseModel):
-    name: str
-    runtime: str
+    name: ServiceName
+    runtime: Literal["fastapi"]
 
 
 class GenerateServiceRequest(BaseModel):
