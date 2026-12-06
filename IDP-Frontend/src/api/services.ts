@@ -12,7 +12,7 @@ type CreatedService = {
   status: "Pending";
 };
 
-type TrackedService = {
+export type TrackedService = {
   id: number;
   name: string;
   context: string | null;

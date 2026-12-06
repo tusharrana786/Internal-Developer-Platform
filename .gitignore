@@ -50,6 +50,7 @@ htmlcov/
 # =========================
 *.db
 *.sqlite3
+/IDP-Backend/generated/
 
 # Alembic
 alembic/versions/*.pyc
