@@ -1,10 +1,11 @@
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
-from app.models.service import Service
+from app.models.service import Service, ServiceWorkload
 from app.schemas.service import CreateServiceRequest
 from app.services.generator import generate_fastapi_service
-from app.services.kubernetes import deploy_service
+from app.services.kubernetes import deploy_service, workload_status
 
 
 class DuplicateServiceError(Exception):
@@ -33,14 +34,42 @@ def create_service(
     try:
         archive = generate_fastapi_service(service.name)
         with deploy_service(service.name, archive, cluster) as workload:
+            service.workload = ServiceWorkload(
+                context=workload["context"], namespace=workload["namespace"], image=workload["image"],
+            )
             result = {
                 "id": service.id,
                 "name": service.name,
                 "runtime": service.runtime,
                 **workload,
+                "status": "Pending",
             }
             db.commit()
     except Exception:
         db.rollback()
         raise
     return result
+
+
+def list_services(db: Session):
+    records = db.scalars(select(Service).options(joinedload(Service.workload)).order_by(Service.id)).all()
+    services = [
+        {
+            "id": record.id,
+            "name": record.name,
+            "runtime": record.runtime,
+            "context": record.workload.context if record.workload else None,
+            "namespace": record.workload.namespace if record.workload else None,
+            "image": record.workload.image if record.workload else None,
+        }
+        for record in records
+    ]
+    db.rollback()
+
+    for service in services:
+        if service["context"] and service["namespace"]:
+            status, detail = workload_status(service["context"], service["namespace"], service["name"])
+        else:
+            status, detail = "Unknown", "This catalog entry predates workload tracking."
+        service.update(status=status, detail=detail, service_name=service["name"])
+    return services

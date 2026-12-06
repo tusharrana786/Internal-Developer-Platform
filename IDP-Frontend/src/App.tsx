@@ -1,12 +1,18 @@
 import { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { useCreateService } from "./hooks/useCreateService";
-import { generateService, downloadServiceZip } from "./api/services";
+import { generateService, downloadServiceZip, listServices } from "./api/services";
 
 function App() {
   const [serviceName, setServiceName] = useState("");
   const createServiceMutation = useCreateService();
+  const queryClient = useQueryClient();
+  const services = useQuery({
+    queryKey: ["services"],
+    queryFn: listServices,
+    refetchInterval: 5000,
+  });
   const createError = createServiceMutation.error;
   const createErrorDetail = isAxiosError<{ detail?: unknown }>(createError)
     ? createError.response?.data.detail
@@ -22,10 +28,10 @@ function App() {
     const name = serviceName.trim();
     if (!name) return;
 
-    createServiceMutation.mutate({
-      name,
-      runtime: "fastapi",
-    });
+    createServiceMutation.mutate(
+      { name, runtime: "fastapi" },
+      { onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["services"] }) },
+    );
   };
 
   const handleGenerateService = () => {
@@ -79,12 +85,7 @@ function App() {
 
       {createServiceMutation.isSuccess && (
         <div role="status" style={{ color: "#1b5e20" }}>
-          {createServiceMutation.data.name} is ready in Kubernetes.
-          <p>Run this command to open the Service locally:</p>
-          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-            { `kubectl --context=${createServiceMutation.data.context} -n ${createServiceMutation.data.namespace} port-forward service/${createServiceMutation.data.service_name} 8080:8000` }
-          </pre>
-          <a href="http://127.0.0.1:8080/health">Open forwarded health endpoint</a>
+          Manifests applied for {createServiceMutation.data.name}.
         </div>
       )}
 
@@ -99,6 +100,33 @@ function App() {
           Download started for {generateServiceMutation.data.service_name}.zip
         </div>
       )}
+
+      <section aria-labelledby="workloads-heading">
+        <h2 id="workloads-heading">Service status</h2>
+        {services.isPending && <p>Loading services…</p>}
+        {services.isError && <p role="alert">Could not refresh service status.</p>}
+        {services.data?.length === 0 && <p>No services yet.</p>}
+        {services.data?.map((service) => (
+          <article key={service.id} style={{ borderTop: "1px solid #ccc", paddingBlock: "0.75rem" }}>
+            <strong>{service.name}</strong> · {service.status}
+            {service.detail && <p>{service.detail}</p>}
+            {service.context && service.namespace && (
+              <div style={{ overflowWrap: "anywhere" }}>
+                <small>{service.context} / {service.namespace}</small>
+              </div>
+            )}
+            {service.status === "Running" && service.context && service.namespace && (
+              <>
+                <p>Run this command to open the Service locally:</p>
+                <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                  {`kubectl --context=${service.context} -n ${service.namespace} port-forward service/${service.service_name} 8080:8000`}
+                </pre>
+                <a href="http://127.0.0.1:8080/health">Open forwarded health endpoint</a>
+              </>
+            )}
+          </article>
+        ))}
+      </section>
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import json
 import logging
 import subprocess
 from contextlib import contextmanager
@@ -15,11 +16,11 @@ class WorkloadError(Exception):
     pass
 
 
-def run_command(*argv: str, timeout: int = 30) -> None:
+def run_command(*argv: str, timeout: int = 30) -> str:
     command = next(arg for arg in argv[1:] if not arg.startswith("-"))
     operation = f"{argv[0]} {command}"
     try:
-        subprocess.run(
+        result = subprocess.run(
             argv, capture_output=True, text=True, errors="replace",
             check=True, timeout=timeout,
         )
@@ -32,6 +33,7 @@ def run_command(*argv: str, timeout: int = 30) -> None:
         raise WorkloadError(f"{operation} failed. Check the backend logs.") from exc
     except OSError as exc:
         raise WorkloadError(f"Could not start {operation}.") from exc
+    return result.stdout or ""
 
 
 @contextmanager
@@ -65,7 +67,6 @@ def deploy_service(name: str, archive: Path, cluster: str):
             run_command(
                 *scoped, "apply", "-f", str(staging / "deployment.yaml"), "-f", str(service_manifest),
             )
-        run_command(*scoped, "rollout", "status", f"deployment/{name}", "--timeout=120s", timeout=130)
         yield {
             "context": context,
             "namespace": namespace,
@@ -79,6 +80,49 @@ def deploy_service(name: str, archive: Path, cluster: str):
         if build_attempted:
             cleanup("docker", "image", "rm", image)
         raise
+
+
+def workload_status(context: str, namespace: str, name: str) -> tuple[str, str | None]:
+    try:
+        output = run_command(
+            "kubectl", f"--context={context}", f"--namespace={namespace}",
+            "get", "deployments,pods", "-o", "json", "--request-timeout=5s", timeout=8,
+        )
+        resources = json.loads(output)["items"]
+    except (WorkloadError, ValueError, KeyError):
+        return "Unknown", "Could not read Kubernetes state."
+
+    deployment = next(
+        (item for item in resources
+         if item["kind"] == "Deployment" and item["metadata"]["name"] == name),
+        None,
+    )
+    if deployment is None:
+        return "Unknown", "Deployment is missing from the cluster."
+
+    waiting_reasons = []
+    for pod in resources:
+        metadata = pod["metadata"]
+        if (pod["kind"] != "Pod" or metadata.get("deletionTimestamp")
+                or metadata.get("labels", {}).get("app") != name):
+            continue
+        for container in pod.get("status", {}).get("containerStatuses", []):
+            reason = container.get("state", {}).get("waiting", {}).get("reason")
+            if reason == "CrashLoopBackOff":
+                return reason, "A container is repeatedly exiting."
+            if reason:
+                waiting_reasons.append(reason)
+
+    status = deployment.get("status", {})
+    desired = deployment["spec"].get("replicas", 1)
+    if desired == 0:
+        return "Pending", "Deployment is scaled to zero."
+    if (status.get("observedGeneration", 0) >= deployment["metadata"]["generation"]
+            and status.get("updatedReplicas", 0) == desired
+            and status.get("replicas", 0) == desired
+            and status.get("availableReplicas", 0) >= desired):
+        return "Running", None
+    return "Pending", next(iter(waiting_reasons), "Waiting for the Deployment to become available.")
 
 
 def cleanup(*argv: str) -> None:

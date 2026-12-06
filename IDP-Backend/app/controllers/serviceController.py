@@ -7,9 +7,14 @@ from app.db.dependencies import get_db
 from app.schemas.service import CreateServiceRequest, GenerateServiceRequest, ServiceName
 from app.services.generator import GENERATED_DIR, generate_fastapi_service
 from app.services.kubernetes import WorkloadError
-from app.services.service import DuplicateServiceError, create_service
+from app.services.service import DuplicateServiceError, create_service, list_services
 
 router = APIRouter()
+
+
+@router.get("/services")
+def list_services_endpoint(db: Session = Depends(get_db)):
+    return list_services(db)
 
 
 @router.post("/services")

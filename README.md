@@ -12,6 +12,7 @@ The current prototype runs locally. React and Vite provide the UI, FastAPI expos
 | 2 · Boilerplate generation | **Generate & Download ZIP** sends `POST /services/generate`, then downloads the archive through `GET /services/download/{service_name}`. Both routes validate scaffold names. The backend writes the service folder and atomically publishes the ZIP under `IDP-Backend/generated/`. | Define artifact retention. |
 | 3 · Docker integration | Docker builds images for generated FastAPI services. | Image publishing. |
 | 4 · Local Kubernetes | **Create Service** loads the image into kind, applies a Deployment and Service, and waits for readiness before committing the catalog entry. | Workload lifecycle controls and ingress. |
+| 5 · Deploy and track services | **Create Service** saves the workload after applying manifests. The dashboard polls Kubernetes and shows live workload status. | Workload lifecycle controls and ingress. |
 
 The standalone ZIP action accepts any valid scaffold name and always produces FastAPI. The create action requires `runtime: "fastapi"`. Git provisioning, image publishing, ingress, and monitoring are future work.
 
@@ -70,12 +71,45 @@ Open `http://localhost:5173`. The frontend points to `http://localhost:8000`, an
 ## Smoke check
 
 1. Open `http://localhost:8000/health` and expect `{"status":"healthy"}`. This endpoint reports API liveness.
-2. Enter a fresh name such as `auth-service-demo` and click **Create Service**. Run the port-forward command shown in the success message, then open the health link and expect `{"status":"ok"}`. Keep the command running while accessing the forwarded Service. The API response includes `id`, `name`, `runtime`, `context`, `namespace`, `deployment_name`, `service_name`, and `image`.
+2. Enter a fresh name such as `auth-service-demo` and click **Create Service**. The dashboard refreshes every five seconds while the tab is active. Once the service shows **Running**, run its port-forward command and open the health link. Expect `{"status":"ok"}`. Keep the command running while accessing the forwarded Service.
 3. Click **Generate & Download ZIP**. Expect a ZIP containing the five files above under one top-level service folder. Check that the Deployment pod labels match the Service selector.
 4. From `IDP-Backend`, run `.\.venv\Scripts\python.exe -m unittest discover -s tests` to check scaffold generation and the create workflow with an in-memory catalog and mocked CLI commands.
 5. Run `npm run lint` and `npm run build` from `IDP-Frontend`.
 
-Invalid create requests return `422`, duplicate catalog names return `409`, and provisioning failures return `503`. On failure, the backend rolls back the catalog insert and attempts to delete the workload namespace and local Docker image. The scaffold and ZIP remain available.
+Invalid create requests return `422`, duplicate catalog names return `409`, and provisioning failures return `503`. If provisioning fails before the workload is recorded, the backend rolls back the catalog insert and attempts to delete the workload namespace and local Docker image. Once manifests are applied and the catalog commit succeeds, startup failures stay visible on the dashboard. Existing catalog entries from earlier stages have no saved workload reference and show **Unknown**.
+
+## Inspect live cluster state
+
+`kubectl` is a client for the Kubernetes API. The backend runs `kubectl get deployments,pods -o json` in each tracked workload namespace. The API reports the Deployment's available replicas and the Pods' container states. The platform saves the cluster context and namespace in PostgreSQL and reads status from Kubernetes on each dashboard refresh.
+
+| Dashboard status | What the backend sees |
+| --- | --- |
+| Running | The Deployment has all desired updated replicas available. |
+| Pending | The Deployment is still starting or has fewer available replicas than requested. |
+| CrashLoopBackOff | A matching Pod has a container repeatedly exiting and waiting to restart. |
+| Unknown | The deployment reference is missing, the Deployment is gone, or the cluster read failed. |
+
+To compare the dashboard with Kubernetes directly, use the context and namespace shown on the workload card.
+
+```powershell
+$context = "kind-idp-cluster"
+$ns = "YOUR_WORKLOAD_NAMESPACE"
+kubectl --context $context -n $ns get deployments,pods --watch
+```
+
+For a disposable test service, you can trigger a crash by overriding the container command. The sequence below uses a separate terminal after the service is **Running**. The override exits with an error on each start, so Kubernetes eventually reports `CrashLoopBackOff`. Undo the change when finished.
+
+```powershell
+$name = "auth-service-demo"
+$patch = '{"spec":{"template":{"spec":{"containers":[{"name":"auth-service-demo","command":["/bin/sh","-c","exit 1"]}]}}}}'
+$patchFile = New-TemporaryFile
+Set-Content -LiteralPath $patchFile.FullName -Value $patch -Encoding ascii
+kubectl --context $context -n $ns patch "deployment/$name" --patch-file $patchFile.FullName
+# After observing CrashLoopBackOff
+kubectl --context $context -n $ns rollout undo "deployment/$name"
+kubectl --context $context -n $ns rollout status "deployment/$name"
+Remove-Item -LiteralPath $patchFile.FullName
+```
 
 ## First Kubernetes concepts
 

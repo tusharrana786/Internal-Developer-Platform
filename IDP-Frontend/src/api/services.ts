@@ -9,6 +9,22 @@ type CreatedService = {
   deployment_name: string;
   service_name: string;
   image: string;
+  status: "Pending";
+};
+
+type TrackedService = {
+  id: number;
+  name: string;
+  context: string | null;
+  namespace: string | null;
+  service_name: string;
+  status: "Running" | "Pending" | "CrashLoopBackOff" | "Unknown";
+  detail: string | null;
+};
+
+export const listServices = async () => {
+  const { data } = await axiosInstance.get<TrackedService[]>("/services");
+  return data;
 };
 
 export const createService = async (payload: { name: string; runtime: string }) => {
