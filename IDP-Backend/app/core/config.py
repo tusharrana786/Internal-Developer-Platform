@@ -12,6 +12,7 @@ class Settings(BaseSettings):
 
     app_name: str = "Internal Development Platform"
     database_url: SecretStr
+    kind_cluster_name: str = "kind"
 
 
 settings = Settings()

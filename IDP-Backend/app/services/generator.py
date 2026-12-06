@@ -53,32 +53,38 @@ def create_dockerfile(service_dir: Path):
 
     (service_dir / "Dockerfile").write_text(content)
 
-def create_deployment_yaml(service_dir: Path, service_name: str):
+def create_deployment_yaml(service_dir: Path, service_name: str, image: str | None = None):
+    image = image or f"{service_name}:latest"
     content = textwrap.dedent(f"""\
     apiVersion: apps/v1
     kind: Deployment
 
     metadata:
-      name: {service_name}
+      name: "{service_name}"
 
     spec:
       replicas: 1
 
       selector:
         matchLabels:
-          app: {service_name}
+          app: "{service_name}"
 
       template:
         metadata:
           labels:
-            app: {service_name}
+            app: "{service_name}"
 
         spec:
           containers:
-            - name: {service_name}
-              image: {service_name}:latest
+            - name: "{service_name}"
+              image: "{image}"
+              imagePullPolicy: IfNotPresent
               ports:
                 - containerPort: 8000
+              readinessProbe:
+                httpGet:
+                  path: /health
+                  port: 8000
     """)
 
     (service_dir / "deployment.yaml").write_text(content)
@@ -89,11 +95,11 @@ def create_service_yaml(service_dir: Path, service_name: str):
     kind: Service
 
     metadata:
-      name: {service_name}
+      name: "{service_name}"
 
     spec:
       selector:
-        app: {service_name}
+        app: "{service_name}"
 
       ports:
         - port: 8000

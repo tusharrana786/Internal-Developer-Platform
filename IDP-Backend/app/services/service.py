@@ -3,8 +3,8 @@ from sqlalchemy.orm import Session
 
 from app.models.service import Service
 from app.schemas.service import CreateServiceRequest
-from app.services.docker import run_service
 from app.services.generator import generate_fastapi_service
+from app.services.kubernetes import deploy_service
 
 
 class DuplicateServiceError(Exception):
@@ -14,6 +14,7 @@ class DuplicateServiceError(Exception):
 def create_service(
     db: Session,
     payload: CreateServiceRequest,
+    cluster: str,
 ):
     service = Service(
         name=payload.name,
@@ -31,12 +32,12 @@ def create_service(
 
     try:
         archive = generate_fastapi_service(service.name)
-        with run_service(service.name, archive) as container:
+        with deploy_service(service.name, archive, cluster) as workload:
             result = {
                 "id": service.id,
                 "name": service.name,
                 "runtime": service.runtime,
-                **container,
+                **workload,
             }
             db.commit()
     except Exception:

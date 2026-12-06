@@ -4,10 +4,11 @@ type CreatedService = {
   id: number;
   name: string;
   runtime: "fastapi";
-  container_id: string;
-  container_name: string;
+  context: string;
+  namespace: string;
+  deployment_name: string;
+  service_name: string;
   image: string;
-  health_url: string;
 };
 
 export const createService = async (payload: { name: string; runtime: string }) => {

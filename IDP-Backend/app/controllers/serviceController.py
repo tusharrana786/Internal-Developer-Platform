@@ -2,10 +2,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.db.dependencies import get_db
 from app.schemas.service import CreateServiceRequest, GenerateServiceRequest, ServiceName
-from app.services.docker import DockerError
 from app.services.generator import GENERATED_DIR, generate_fastapi_service
+from app.services.kubernetes import WorkloadError
 from app.services.service import DuplicateServiceError, create_service
 
 router = APIRouter()
@@ -17,10 +18,10 @@ def create_service_endpoint(
     db: Session = Depends(get_db),
 ):
     try:
-        return create_service(db=db, payload=payload)
+        return create_service(db=db, payload=payload, cluster=settings.kind_cluster_name)
     except DuplicateServiceError as exc:
         raise HTTPException(status_code=409, detail="A service with that name already exists.") from exc
-    except DockerError as exc:
+    except WorkloadError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 

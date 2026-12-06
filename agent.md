@@ -13,12 +13,12 @@ Read [README.md](README.md) for the project goal, local setup, smoke checks, and
 | Request schemas | `IDP-Backend/app/schemas/service.py` |
 | Catalog persistence | `IDP-Backend/app/services/service.py`, `IDP-Backend/app/models/service.py`, and `IDP-Backend/app/db/` |
 | Scaffold templates and ZIP creation | `IDP-Backend/app/services/generator.py` |
-| Local Docker provisioning | `IDP-Backend/app/services/docker.py` |
+| Local kind provisioning | `IDP-Backend/app/services/kubernetes.py` |
 
 ## Working on the baseline
 
-- `POST /services` scaffolds and starts a healthy FastAPI container before committing the catalog entry. `POST /services/generate` generates the standalone ZIP. Check the React client and API docs together when changing either contract.
+- `POST /services` builds the scaffold image, loads it into kind, applies the Deployment and Service, and waits for rollout before committing the catalog entry. `POST /services/generate` generates the standalone ZIP. Check the React client and API docs together when changing either contract.
 - Keep database credentials in local configuration. Use a disposable PostgreSQL database for checks because startup creates the table and the create endpoint commits writes.
 - For smoke checks use a fresh service name and confirm that both the folder and ZIP are under `IDP-Backend/generated/`. `IDP-Backend/generated/auth-service/main.py` is a tracked sample. The generator is the source for new scaffold output.
 - Verify changes through the relevant route and UI action. For generator changes, inspect the ZIP member names, confirm the Deployment and Service agree on labels and ports, and exercise missing-download and repeat-generation behavior.
-- Keep Git provisioning, cluster writes, ingress, monitoring, and automated deployment for their respective implementation stages.
+- Keep Git provisioning, ingress, monitoring, and automated deployment for their respective implementation stages.

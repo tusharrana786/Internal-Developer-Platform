@@ -1,6 +1,18 @@
 # Service Generation API
 
-This document describes the new backend API endpoints used to generate a FastAPI service and download the resulting ZIP archive.
+The backend can deploy a FastAPI service to local Kubernetes or generate its scaffold as a standalone ZIP.
+
+## Create a Kubernetes workload
+
+Send `POST /services` with `{"name":"my-service","runtime":"fastapi"}`. The backend builds the image, loads it into kind, applies the Deployment and Service, and checks Deployment readiness before committing the catalog entry.
+
+The response includes the catalog fields `id`, `name`, and `runtime`, plus the Kubernetes `context`, `namespace`, `deployment_name`, `service_name`, and `image`. Use those values to forward the ClusterIP Service to localhost.
+
+```powershell
+kubectl --context <context> -n <namespace> port-forward service/<service_name> 8080:8000
+```
+
+While the command runs, open `http://127.0.0.1:8080/health`. The API returns `409` for duplicate names, `422` for invalid requests, and `503` when provisioning fails.
 
 ## 1. Generate Service
 

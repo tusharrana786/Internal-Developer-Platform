@@ -56,7 +56,7 @@ function App() {
         onClick={handleCreateService}
         disabled={createServiceMutation.status === "pending" || !serviceName.trim()}
       >
-        {createServiceMutation.isPending ? "Building and starting service…" : "Create Service"}
+        {createServiceMutation.isPending ? "Deploying to Kubernetes…" : "Create Service"}
       </button>
 
       <button
@@ -79,8 +79,12 @@ function App() {
 
       {createServiceMutation.isSuccess && (
         <div role="status" style={{ color: "#1b5e20" }}>
-          {createServiceMutation.data.name} is running.{" "}
-          <a href={createServiceMutation.data.health_url}>Open health endpoint</a>
+          {createServiceMutation.data.name} is ready in Kubernetes.
+          <p>Run this command to open the Service locally:</p>
+          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+            { `kubectl --context=${createServiceMutation.data.context} -n ${createServiceMutation.data.namespace} port-forward service/${createServiceMutation.data.service_name} 8080:8000` }
+          </pre>
+          <a href="http://127.0.0.1:8080/health">Open forwarded health endpoint</a>
         </div>
       )}
 
