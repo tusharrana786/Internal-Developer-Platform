@@ -84,6 +84,11 @@ select { padding: 6px 8px; font-size: .85rem; min-width: 0; }
 .workload-list { list-style: none; margin: 0; padding: 0; }
 .workload-row { padding: 14px 22px; }
 .workload-row + .workload-row { border-top: 1px solid var(--border); }
+.service-scale { margin-top: 12px; }
+.service-scale > p { margin: 0 0 8px; }
+.service-scale > .notice { margin: 8px 0 0; }
+.scale-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.scale-actions input { flex: 0 1 9rem; }
 .workload-name { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
 .workload-name .tile-icon { width: 34px; height: 34px; }
 .workload-name h3, .empty-state h3 { font-size: 1rem; overflow-wrap: anywhere; }

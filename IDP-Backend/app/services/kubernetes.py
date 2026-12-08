@@ -24,6 +24,10 @@ class WorkloadError(Exception):
     pass
 
 
+class DeploymentNotFoundError(WorkloadError):
+    pass
+
+
 def run_command(*argv: str, timeout: int = 30) -> str:
     command = next(arg for arg in argv[1:] if not arg.startswith("-"))
     operation = f"{argv[0]} {command}"
@@ -108,7 +112,24 @@ def provision_workload(api_client, archive: Path, name: str, cluster: str, names
         raise
 
 
-def workload_status(context: str, namespace: str, name: str) -> tuple[str, str | None]:
+def scale_deployment(context: str, namespace: str, name: str, replicas: int) -> int:
+    try:
+        with config.new_client_from_config(context=context, persist_config=False) as api_client:
+            scale = client.AppsV1Api(api_client).patch_namespaced_deployment_scale(
+                name, namespace, [{"op": "add", "path": "/spec/replicas", "value": replicas}],
+                _request_timeout=WRITE_TIMEOUT,
+            )
+            return scale.spec.replicas
+    except KUBERNETES_ERRORS as exc:
+        if isinstance(exc, ApiException) and exc.status == 404:
+            raise DeploymentNotFoundError("Deployment is missing from the cluster.") from exc
+        logger.warning("Could not scale deployment %s/%s (%s)", namespace, name, type(exc).__name__)
+        raise WorkloadError("Could not scale the Deployment in Kubernetes.") from exc
+
+
+def workload_status(
+    context: str, namespace: str, name: str,
+) -> tuple[str, str | None, int | None, int | None]:
     try:
         with config.new_client_from_config(context=context, persist_config=False) as api_client:
             deployment = client.AppsV1Api(api_client).read_namespaced_deployment(
@@ -119,8 +140,14 @@ def workload_status(context: str, namespace: str, name: str) -> tuple[str, str |
             ).items
     except KUBERNETES_ERRORS as exc:
         if isinstance(exc, ApiException) and exc.status == 404:
-            return "Unknown", "Deployment is missing from the cluster."
-        return "Unknown", "Could not read Kubernetes state."
+            return "Unknown", "Deployment is missing from the cluster.", None, None
+        return "Unknown", "Could not read Kubernetes state.", None, None
+
+    status = deployment.status
+    desired = deployment.spec.replicas if deployment.spec.replicas is not None else 1
+    available = (status.available_replicas or 0) if status is not None else 0
+    if desired == 0:
+        return "Pending", "Deployment is scaled to zero.", desired, available
 
     waiting_reasons = []
     for pod in pods:
@@ -130,21 +157,18 @@ def workload_status(context: str, namespace: str, name: str) -> tuple[str, str |
             waiting = container.state.waiting if container.state else None
             reason = waiting.reason if waiting else None
             if reason == "CrashLoopBackOff":
-                return reason, "A container is repeatedly exiting."
+                return reason, "A container is repeatedly exiting.", desired, available
             if reason:
                 waiting_reasons.append(reason)
 
-    status = deployment.status
-    desired = deployment.spec.replicas if deployment.spec.replicas is not None else 1
-    if desired == 0:
-        return "Pending", "Deployment is scaled to zero."
     if (status is not None
             and (status.observed_generation or 0) >= deployment.metadata.generation
             and status.updated_replicas == desired
             and status.replicas == desired
-            and (status.available_replicas or 0) >= desired):
-        return "Running", None
-    return "Pending", next(iter(waiting_reasons), "Waiting for the Deployment to become available.")
+            and available >= desired):
+        return "Running", None, desired, available
+    detail = next(iter(waiting_reasons), "Waiting for the Deployment to become available.")
+    return "Pending", detail, desired, available
 
 
 def workload_logs(context: str, namespace: str, name: str) -> list[dict]:

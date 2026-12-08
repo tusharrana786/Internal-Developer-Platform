@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.models.service import Service, ServiceWorkload
 from app.schemas.service import CreateServiceRequest
 from app.services.generator import generate_fastapi_service
-from app.services.kubernetes import deploy_service, workload_logs, workload_status
+from app.services.kubernetes import deploy_service, scale_deployment, workload_logs, workload_status
 
 
 class DuplicateServiceError(Exception):
@@ -68,18 +68,36 @@ def list_services(db: Session):
 
     for service in services:
         if service["context"] and service["namespace"]:
-            status, detail = workload_status(service["context"], service["namespace"], service["name"])
+            status, detail, desired, available = workload_status(
+                service["context"], service["namespace"], service["name"],
+            )
         else:
             status, detail = "Unknown", "This catalog entry predates workload tracking."
-        service.update(status=status, detail=detail, service_name=service["name"])
+            desired = available = None
+        service.update(
+            status=status, detail=detail, service_name=service["name"],
+            desired_replicas=desired, available_replicas=available,
+        )
     return services
 
 
-def get_service_logs(db: Session, service_id: int):
+def get_workload_reference(db: Session, service_id: int) -> tuple[str, str, str] | None:
     service = db.scalar(select(Service).options(joinedload(Service.workload)).where(Service.id == service_id))
     if service is None or service.workload is None:
         return None
 
-    context, namespace, name = service.workload.context, service.workload.namespace, service.name
+    reference = service.workload.context, service.workload.namespace, service.name
     db.rollback()
-    return workload_logs(context, namespace, name)
+    return reference
+
+
+def get_service_logs(db: Session, service_id: int):
+    reference = get_workload_reference(db, service_id)
+    if reference is not None:
+        return workload_logs(*reference)
+
+
+def scale_service(db: Session, service_id: int, replicas: int) -> int | None:
+    reference = get_workload_reference(db, service_id)
+    if reference is not None:
+        return scale_deployment(*reference, replicas)

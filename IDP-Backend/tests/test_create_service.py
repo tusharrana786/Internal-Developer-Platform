@@ -13,8 +13,8 @@ from app.db.database import Base
 from app.models.service import Service
 from app.schemas.service import CreateServiceRequest
 from app.services import generator
-from app.services.kubernetes import WorkloadError
-from app.services.service import DuplicateServiceError, create_service, get_service_logs, list_services
+from app.services.kubernetes import DeploymentNotFoundError, WorkloadError
+from app.services.service import DuplicateServiceError, create_service, get_service_logs, list_services, scale_service
 
 
 class CreateServiceTests(TestCase):
@@ -134,6 +134,44 @@ class CreateServiceTests(TestCase):
         missing = list_services(self.db)[0]
         self.assertEqual(missing["status"], "Unknown")
         self.assertEqual(missing["detail"], "Deployment is missing from the cluster.")
+
+    def test_scales_saved_deployment_and_reports_reconciliation(self):
+        created = create_service(self.db, self.payload, "dev")
+        self.apps.patch_namespaced_deployment_scale.return_value = client.V1Scale(
+            spec=client.V1ScaleSpec(replicas=10),
+        )
+        self.assertEqual(scale_service(self.db, created["id"], 10), 10)
+        self.load_client.assert_called_with(context="kind-dev", persist_config=False)
+        self.apps.patch_namespaced_deployment_scale.assert_called_once_with(
+            self.payload.name, created["namespace"], [{"op": "add", "path": "/spec/replicas", "value": 10}],
+            _request_timeout=30,
+        )
+        self.apps.read_namespaced_deployment.return_value = client.V1Deployment(
+            metadata=client.V1ObjectMeta(generation=2),
+            spec=client.V1DeploymentSpec(
+                replicas=10,
+                selector=client.V1LabelSelector(match_labels={"app": self.payload.name}),
+                template=client.V1PodTemplateSpec(),
+            ),
+            status=client.V1DeploymentStatus(
+                observed_generation=1, replicas=3, updated_replicas=3, available_replicas=3,
+            ),
+        )
+        tracked = list_services(self.db)[0]
+        self.assertEqual((tracked["desired_replicas"], tracked["available_replicas"]), (10, 3))
+        self.assertEqual(tracked["status"], "Pending")
+
+    def test_scale_handles_missing_workload_and_missing_deployment(self):
+        legacy = Service(name="legacy-service", runtime="fastapi")
+        self.db.add(legacy)
+        self.db.commit()
+        self.assertIsNone(scale_service(self.db, legacy.id, 10))
+        self.apps.patch_namespaced_deployment_scale.assert_not_called()
+
+        created = create_service(self.db, self.payload, "dev")
+        self.apps.patch_namespaced_deployment_scale.side_effect = ApiException(status=404)
+        with self.assertRaises(DeploymentNotFoundError):
+            scale_service(self.db, created["id"], 10)
 
     def test_reads_logs_from_saved_workload_and_keeps_other_container_output(self):
         created = create_service(self.db, self.payload, "dev")

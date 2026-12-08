@@ -4,10 +4,10 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.dependencies import get_db
-from app.schemas.service import CreateServiceRequest, GenerateServiceRequest, ServiceName
+from app.schemas.service import CreateServiceRequest, GenerateServiceRequest, ScaleServiceRequest, ServiceName
 from app.services.generator import GENERATED_DIR, generate_fastapi_service
-from app.services.kubernetes import WorkloadError
-from app.services.service import DuplicateServiceError, create_service, get_service_logs, list_services
+from app.services.kubernetes import DeploymentNotFoundError, WorkloadError
+from app.services.service import DuplicateServiceError, create_service, get_service_logs, list_services, scale_service
 
 router = APIRouter()
 
@@ -27,6 +27,19 @@ def service_logs_endpoint(service_id: int, response: Response, db: Session = Dep
         raise HTTPException(status_code=404, detail="No Kubernetes workload found for this service.")
     response.headers["Cache-Control"] = "no-store"
     return logs
+
+
+@router.patch("/services/{service_id}/scale")
+def scale_service_endpoint(service_id: int, payload: ScaleServiceRequest, db: Session = Depends(get_db)):
+    try:
+        replicas = scale_service(db, service_id, payload.replicas)
+    except DeploymentNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except WorkloadError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if replicas is None:
+        raise HTTPException(status_code=404, detail="No Kubernetes workload found for this service.")
+    return {"replicas": replicas}
 
 
 @router.post("/services")

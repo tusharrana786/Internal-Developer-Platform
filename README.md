@@ -15,6 +15,7 @@ The current prototype runs locally. React and Vite provide the UI, FastAPI expos
 | 5 · Deploy and track services | **Create Service** saves the workload after applying manifests. The dashboard polls Kubernetes and shows live workload status. | Workload lifecycle controls and ingress. |
 | 6 · Python Kubernetes client | **Create Service** creates Kubernetes resources through the Python client. The dashboard reads Deployment and Pod status through the same client. | Workload lifecycle controls and ingress. |
 | 7 · Logs | **View Logs** reads recent container output directly from Kubernetes. | |
+| 8 · Scaling | **Scale Service** updates the desired replica count and shows available replicas as Kubernetes reconciles the Deployment. | |
 
 The standalone ZIP action accepts any valid scaffold name and always produces FastAPI. The create action requires `runtime: "fastapi"`. Git provisioning, image publishing, ingress, and monitoring are future work.
 
@@ -79,6 +80,14 @@ Open `http://localhost:5173`. The frontend points to `http://localhost:8000`, an
 5. Run `npm run lint` and `npm run build` from `IDP-Frontend`.
 
 Invalid create requests return `422`, duplicate catalog names return `409`, and provisioning failures return `503`. If provisioning fails before the workload is recorded, the backend rolls back the catalog insert and attempts to delete the workload namespace and local Docker image. Once manifests are applied and the catalog commit succeeds, startup failures stay visible on the dashboard. Existing catalog entries from earlier stages have no saved workload reference and show **Unknown**.
+
+## Scale a service
+
+On a tracked service, set **Replicas** to 3 and click **Scale Service**. Once the dashboard shows 3 available out of 3 desired, set it to 10 and submit again. Watch the available count catch up on the next dashboard refreshes or inspect the Deployment, ReplicaSets, and Pods directly with `kubectl --context <context> -n <namespace> get deployments,replicasets,pods --watch`. Set replicas to 0 to stop the Pods, or enter a positive count to bring them back.
+
+`PATCH /services/{service_id}/scale` accepts a nonnegative integer in a JSON body such as `{"replicas":10}`. The response reports the count recorded by Kubernetes. The backend patches the Deployment's `scale` subresource using the saved workload reference. The cluster credentials need permission to patch `deployments/scale` in the workload namespace.
+
+The Deployment's replica count expresses **desired state**. The Deployment controller updates its active **ReplicaSet**, which creates or deletes Pods to reach that count. This ongoing work is **reconciliation**. Available replicas can lag behind the target while new Pods start and pass readiness checks. Scaling changes the count without changing the Pod template, so a scale operation by itself does not create a new ReplicaSet.
 
 ## View container logs
 

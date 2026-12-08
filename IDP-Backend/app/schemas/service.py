@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, StringConstraints
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 
 WINDOWS_RESERVED_NAMES = {"con", "prn", "aux", "nul"} | {
@@ -29,3 +29,7 @@ class CreateServiceRequest(BaseModel):
 class GenerateServiceRequest(BaseModel):
     name: ServiceName
     runtime: str | None = None
+
+
+class ScaleServiceRequest(BaseModel):
+    replicas: int = Field(strict=True, ge=0, le=2_147_483_647)

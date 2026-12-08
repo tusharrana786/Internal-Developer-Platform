@@ -2,11 +2,56 @@ import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { useCreateService } from "./hooks/useCreateService";
-import { downloadServiceZip, generateService, getServiceLogs, listServices, type TrackedService } from "./api/services";
+import { downloadServiceZip, generateService, getServiceLogs, listServices, scaleService, type TrackedService } from "./api/services";
 import "./App.css";
 
 const statuses = ["Running", "Pending", "CrashLoopBackOff", "Unknown"] as const;
 type Status = TrackedService["status"];
+
+function ServiceScale({ service }: { service: TrackedService }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const inputId = useId();
+  const queryClient = useQueryClient();
+  const scale = useMutation({
+    mutationFn: (replicas: number) => scaleService(service.id, replicas),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["services"] });
+      setDraft(null);
+    },
+  });
+  const detail = isAxiosError<{ detail?: unknown }>(scale.error)
+    ? scale.error.response?.data.detail
+    : undefined;
+  const value = draft ?? String(service.desired_replicas ?? "");
+  const replicas = Number(value);
+
+  return (
+    <form className="service-scale" onSubmit={(event) => {
+      event.preventDefault();
+      if (!value || scale.isPending || !Number.isInteger(replicas) || replicas < 0 || replicas > 2147483647) return;
+      scale.mutate(replicas);
+    }}>
+      {service.desired_replicas !== null && (
+        <p>{service.available_replicas} available / {service.desired_replicas} desired</p>
+      )}
+      <div className="scale-actions">
+        <label htmlFor={inputId}>Replicas</label>
+        <input id={inputId} type="number" min={0} max={2147483647} step={1} required
+          value={value} disabled={scale.isPending} onChange={(event) => {
+            setDraft(event.target.value);
+            scale.reset();
+          }} />
+        <button className="button secondary compact" type="submit" disabled={scale.isPending || !value}>
+          {scale.isPending ? "Scaling…" : "Scale Service"}
+        </button>
+      </div>
+      {scale.isError && (
+        <p className="notice error" role="alert">{typeof detail === "string" ? detail : "Could not scale the service."}</p>
+      )}
+      {scale.isSuccess && <p className="notice success" role="status">Desired replicas set to {scale.data.replicas}.</p>}
+    </form>
+  );
+}
 
 function ServiceLogs({ service }: { service: TrackedService }) {
   const [open, setOpen] = useState(false);
@@ -89,6 +134,7 @@ function ServiceRow({ service }: { service: TrackedService }) {
         </div>
         <div><span className="status-pill" data-status={service.status}>{service.status}</span></div>
       </div>
+      {command && <ServiceScale service={service} />}
       {command && <ServiceLogs service={service} />}
       {service.status === "Running" && command && (
         <details className="connection">

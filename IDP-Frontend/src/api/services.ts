@@ -20,6 +20,15 @@ export type TrackedService = {
   service_name: string;
   status: "Running" | "Pending" | "CrashLoopBackOff" | "Unknown";
   detail: string | null;
+  desired_replicas: number | null;
+  available_replicas: number | null;
+};
+
+export const scaleService = async (serviceId: number, replicas: number) => {
+  const { data } = await axiosInstance.patch<{ replicas: number }>(
+    `/services/${serviceId}/scale`, { replicas },
+  );
+  return data;
 };
 
 export const listServices = async () => {
