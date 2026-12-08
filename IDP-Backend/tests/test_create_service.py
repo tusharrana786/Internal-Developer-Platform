@@ -1,10 +1,11 @@
-import json
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+from kubernetes import client
+from kubernetes.client.exceptions import ApiException
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
@@ -26,9 +27,10 @@ class CreateServiceTests(TestCase):
         self.enterContext(patch.object(generator, "GENERATED_DIR", output))
         self.run = self.enterContext(patch("app.services.kubernetes.subprocess.run"))
         self.run.side_effect = self.command_response
-        self.fail_on = None
-        self.manifests = {}
-        self.resources = []
+        self.load_client = self.enterContext(patch("kubernetes.config.new_client_from_config"))
+        self.apps = self.enterContext(patch("kubernetes.client.AppsV1Api")).return_value
+        self.core = self.enterContext(patch("kubernetes.client.CoreV1Api")).return_value
+        self.core.list_namespaced_pod.return_value = client.V1PodList(items=[])
         self.payload = CreateServiceRequest(name="auth-service", runtime="fastapi")
 
     def command_response(self, argv, **options):
@@ -38,83 +40,97 @@ class CreateServiceTests(TestCase):
                 ["Dockerfile", "main.py", "requirements.txt"],
             )
         self.assertTrue(options["check"])
-        if "apply" in argv:
-            self.manifests = {
-                Path(path).name: Path(path).read_text()
-                for flag, path in zip(argv, argv[1:]) if flag == "-f"
-            }
-        if self.fail_on in argv:
-            raise subprocess.CalledProcessError(1, argv, stderr="Mock failure")
-        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"items": self.resources}))
+        return subprocess.CompletedProcess(argv, 0, stdout="")
 
-    def test_builds_loads_applies_and_records_pending_without_waiting(self):
+    def test_builds_loads_creates_and_records_pending_without_waiting(self):
         result = create_service(self.db, self.payload, "dev")
         namespace = result["namespace"]
         image = result["image"]
-        kubectl = ("kubectl", "--context=kind-dev")
-        scoped = (*kubectl, f"--namespace={namespace}")
+        name = self.payload.name
+
         self.assertEqual(result["context"], "kind-dev")
-        self.assertEqual(result["deployment_name"], "auth-service")
-        self.assertEqual(result["service_name"], "auth-service")
+        self.assertEqual(result["deployment_name"], name)
+        self.assertEqual(result["service_name"], name)
         self.assertEqual(result["status"], "Pending")
-        self.assertEqual(self.db.get(Service, result["id"]).name, self.payload.name)
-        ready, build, load, create, apply = [call.args[0] for call in self.run.call_args_list]
-        self.assertEqual(ready, (*kubectl, "get", "--raw=/readyz"))
+        self.assertEqual(self.db.get(Service, result["id"]).name, name)
+        self.load_client.assert_called_once_with(context="kind-dev", persist_config=False)
+        build, load = [call.args[0] for call in self.run.call_args_list]
         self.assertEqual(build[:-1], ("docker", "build", "--tag", image))
         self.assertEqual(load, ("kind", "load", "docker-image", image, "--name=dev"))
-        self.assertEqual(create, (*kubectl, "create", "namespace", namespace))
-        self.assertEqual(apply[:4], (*scoped, "apply"))
-        self.assertIn(f'image: "{image}"', self.manifests["deployment.yaml"])
-        self.assertIn("path: /health", self.manifests["deployment.yaml"])
-        for manifest in self.manifests.values():
-            self.assertIn('app: "auth-service"', manifest)
+
+        self.assertEqual(self.core.create_namespace.call_args.args[0].metadata.name, namespace)
+        deployment_namespace, deployment = self.apps.create_namespaced_deployment.call_args.args
+        service_namespace, service = self.core.create_namespaced_service.call_args.args
+        self.assertEqual(deployment_namespace, namespace)
+        self.assertEqual(service_namespace, namespace)
+        pod_template = deployment["spec"]["template"]
+        container = pod_template["spec"]["containers"][0]
+        self.assertEqual(container["image"], image)
+        self.assertEqual(container["readinessProbe"]["httpGet"]["path"], "/health")
+        self.assertEqual(deployment["spec"]["selector"]["matchLabels"], {"app": name})
+        self.assertEqual(service["spec"]["selector"], pod_template["metadata"]["labels"])
+        self.assertEqual(service["spec"]["ports"][0]["targetPort"], container["ports"][0]["containerPort"])
+        self.apps.read_namespaced_deployment.assert_not_called()
         with self.assertRaises(DuplicateServiceError):
             create_service(self.db, self.payload, "dev")
-        self.assertEqual(self.run.call_count, 5)
+        self.assertEqual(self.run.call_count, 2)
 
-    def test_failed_apply_cleans_up_and_allows_retry(self):
-        self.fail_on = "apply"
+    def test_failed_service_creation_cleans_up_and_allows_retry(self):
+        self.core.create_namespaced_service.side_effect = ApiException(status=500)
         with self.assertRaises(WorkloadError):
             create_service(self.db, self.payload, "kind")
 
         self.assertIsNone(self.db.scalar(select(Service)))
+        namespace = self.core.create_namespace.call_args.args[0].metadata.name
+        self.assertEqual(self.core.delete_namespace.call_args.args, (namespace,))
         commands = [call.args[0] for call in self.run.call_args_list]
-        self.assertEqual(
-            commands[-2],
-            ("kubectl", "--context=kind-kind", "delete", "namespace", commands[3][-1],
-             "--ignore-not-found", "--wait=false"),
-        )
-        self.assertEqual(commands[-1], ("docker", "image", "rm", commands[1][-2]))
+        self.assertEqual(commands[-1], ("docker", "image", "rm", commands[0][-2]))
 
-        self.fail_on = None
+        self.core.create_namespaced_service.side_effect = None
         self.assertEqual(create_service(self.db, self.payload, "kind")["name"], self.payload.name)
 
     def test_lists_live_status_with_saved_workload_reference(self):
         created = create_service(self.db, self.payload, "dev")
         self.db.add(Service(name="legacy-service", runtime="fastapi"))
         self.db.commit()
-        deployment = {
-            "kind": "Deployment",
-            "metadata": {"name": self.payload.name, "generation": 1},
-            "spec": {"replicas": 1},
-        }
-        self.resources = [deployment]
+        deployment = client.V1Deployment(
+            metadata=client.V1ObjectMeta(name=self.payload.name, generation=1),
+            spec=client.V1DeploymentSpec(
+                replicas=1,
+                selector=client.V1LabelSelector(match_labels={"app": self.payload.name}),
+                template=client.V1PodTemplateSpec(),
+            ),
+        )
+        self.apps.read_namespaced_deployment.return_value = deployment
+
         tracked, legacy = list_services(self.db)
         self.assertEqual(tracked["status"], "Pending")
         self.assertEqual(tracked["namespace"], created["namespace"])
         self.assertEqual(legacy["status"], "Unknown")
-        self.assertIn(f"--namespace={created['namespace']}", self.run.call_args.args[0])
-        self.assertIn("--context=kind-dev", self.run.call_args.args[0])
+        self.load_client.assert_called_with(context="kind-dev", persist_config=False)
+        self.apps.read_namespaced_deployment.assert_called_with(
+            self.payload.name, created["namespace"], _request_timeout=5,
+        )
+        self.core.list_namespaced_pod.assert_called_with(
+            created["namespace"], label_selector=f"app={self.payload.name}", _request_timeout=5,
+        )
 
-        deployment["status"] = {
-            "observedGeneration": 1, "replicas": 1, "updatedReplicas": 1, "availableReplicas": 1,
-        }
+        deployment.status = client.V1DeploymentStatus(
+            observed_generation=1, replicas=1, updated_replicas=1, available_replicas=1,
+        )
         self.assertEqual(list_services(self.db)[0]["status"], "Running")
-        self.resources.append({
-            "kind": "Pod",
-            "metadata": {"labels": {"app": self.payload.name}},
-            "status": {"containerStatuses": [{"state": {"waiting": {"reason": "CrashLoopBackOff"}}}]},
-        })
+        self.core.list_namespaced_pod.return_value.items.append(client.V1Pod(
+            metadata=client.V1ObjectMeta(labels={"app": self.payload.name}),
+            status=client.V1PodStatus(container_statuses=[client.V1ContainerStatus(
+                name=self.payload.name, image=created["image"], image_id="image-id",
+                ready=False, restart_count=2,
+                state=client.V1ContainerState(
+                    waiting=client.V1ContainerStateWaiting(reason="CrashLoopBackOff"),
+                ),
+            )]),
+        ))
         self.assertEqual(list_services(self.db)[0]["status"], "CrashLoopBackOff")
-        self.fail_on = "deployments,pods"
-        self.assertEqual(list_services(self.db)[0]["status"], "Unknown")
+        self.apps.read_namespaced_deployment.side_effect = ApiException(status=404)
+        missing = list_services(self.db)[0]
+        self.assertEqual(missing["status"], "Unknown")
+        self.assertEqual(missing["detail"], "Deployment is missing from the cluster.")

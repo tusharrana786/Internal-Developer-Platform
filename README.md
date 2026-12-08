@@ -13,6 +13,7 @@ The current prototype runs locally. React and Vite provide the UI, FastAPI expos
 | 3 · Docker integration | Docker builds images for generated FastAPI services. | Image publishing. |
 | 4 · Local Kubernetes | **Create Service** loads the image into kind, applies a Deployment and Service, and waits for readiness before committing the catalog entry. | Workload lifecycle controls and ingress. |
 | 5 · Deploy and track services | **Create Service** saves the workload after applying manifests. The dashboard polls Kubernetes and shows live workload status. | Workload lifecycle controls and ingress. |
+| 6 · Python Kubernetes client | **Create Service** creates Kubernetes resources through the Python client. The dashboard reads Deployment and Pod status through the same client. | Workload lifecycle controls and ingress. |
 
 The standalone ZIP action accepts any valid scaffold name and always produces FastAPI. The create action requires `runtime: "fastapi"`. Git provisioning, image publishing, ingress, and monitoring are future work.
 
@@ -35,7 +36,7 @@ Use Python 3.12, Node.js 22.13 or later in the 22.x line (or Node.js 24), npm, a
 
 Start Docker Desktop in Linux container mode on Windows. The backend needs the `docker` CLI on its PATH and access to the local Docker engine. Run `docker version` from the backend terminal to verify access. The first build may download the base image and Python packages.
 
-With `kind` and `kubectl` on the backend terminal's PATH, run `kind get clusters`. If you need a cluster, run `kind create cluster --name kind`. Verify access with `kubectl --context kind-kind get nodes`. If you use a different kind cluster name, set `KIND_CLUSTER_NAME` in `IDP-Backend/.env`. The backend explicitly targets the corresponding `kind-<name>` kubeconfig context.
+With `kind` on the backend terminal's PATH, run `kind get clusters`. If you need a cluster, run `kind create cluster --name kind`. If you use a different kind cluster name, set `KIND_CLUSTER_NAME` in `IDP-Backend/.env`. The Python Kubernetes client loads the corresponding `kind-<name>` context from the backend user's kubeconfig. The manual inspection and port-forward commands below use `kubectl`.
 
 For first-time setup, copy `IDP-Backend/.env.example` to `IDP-Backend/.env`. With Docker Compose, set `POSTGRES_PASSWORD` in that file and replace `YOUR_PASSWORD` in `DATABASE_URL` with the same password. Percent-encode special characters in the URL password.
 
@@ -73,14 +74,14 @@ Open `http://localhost:5173`. The frontend points to `http://localhost:8000`, an
 1. Open `http://localhost:8000/health` and expect `{"status":"healthy"}`. This endpoint reports API liveness.
 2. Enter a fresh name such as `auth-service-demo` and click **Create Service**. The dashboard refreshes every five seconds while the tab is active. Once the service shows **Running**, run its port-forward command and open the health link. Expect `{"status":"ok"}`. Keep the command running while accessing the forwarded Service.
 3. Click **Generate & Download ZIP**. Expect a ZIP containing the five files above under one top-level service folder. Check that the Deployment pod labels match the Service selector.
-4. From `IDP-Backend`, run `.\.venv\Scripts\python.exe -m unittest discover -s tests` to check scaffold generation and the create workflow with an in-memory catalog and mocked CLI commands.
+4. From `IDP-Backend`, run `.\.venv\Scripts\python.exe -m unittest discover -s tests` to check scaffold generation and the create workflow with an in-memory catalog, mocked Docker and kind commands, and mocked Kubernetes API calls.
 5. Run `npm run lint` and `npm run build` from `IDP-Frontend`.
 
 Invalid create requests return `422`, duplicate catalog names return `409`, and provisioning failures return `503`. If provisioning fails before the workload is recorded, the backend rolls back the catalog insert and attempts to delete the workload namespace and local Docker image. Once manifests are applied and the catalog commit succeeds, startup failures stay visible on the dashboard. Existing catalog entries from earlier stages have no saved workload reference and show **Unknown**.
 
 ## Inspect live cluster state
 
-`kubectl` is a client for the Kubernetes API. The backend runs `kubectl get deployments,pods -o json` in each tracked workload namespace. The API reports the Deployment's available replicas and the Pods' container states. The platform saves the cluster context and namespace in PostgreSQL and reads status from Kubernetes on each dashboard refresh.
+The backend calls `AppsV1Api.create_namespaced_deployment` to provision the Deployment and uses `CoreV1Api` for namespace and Service creation. On each dashboard refresh it reads the Deployment and lists matching Pods in the context and namespace saved in PostgreSQL. It derives workload status from the Deployment's available replicas and the Pods' container states.
 
 | Dashboard status | What the backend sees |
 | --- | --- |

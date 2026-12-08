@@ -4,7 +4,7 @@ The backend can deploy a FastAPI service to local Kubernetes or generate its sca
 
 ## Create a Kubernetes workload
 
-Send `POST /services` with `{"name":"my-service","runtime":"fastapi"}`. The backend builds the image, loads it into kind, applies the Deployment and Service, and commits the catalog entry with its workload reference.
+Send `POST /services` with `{"name":"my-service","runtime":"fastapi"}`. The backend builds the image, loads it into kind, creates the namespace, Deployment, and Service through the Python Kubernetes client, and commits the catalog entry with its workload reference.
 
 The response includes the catalog fields `id`, `name`, and `runtime`, plus the Kubernetes `context`, `namespace`, `deployment_name`, `service_name`, and `image`, with an initial `status` of `Pending`. Call `GET /services` for the catalog with live status (`Pending`, `Running`, `CrashLoopBackOff`, or `Unknown`) and an optional diagnostic `detail`. Once the status is `Running`, use the workload coordinates to forward the ClusterIP Service to localhost.
 

@@ -1,4 +1,3 @@
-import json
 import logging
 import subprocess
 from contextlib import contextmanager
@@ -7,9 +6,16 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 from zipfile import ZipFile
 
-from app.services.generator import create_deployment_yaml
+import yaml
+from kubernetes import client, config
+from kubernetes.client.exceptions import ApiException
+from kubernetes.config.config_exception import ConfigException
+from urllib3.exceptions import HTTPError
 
 logger = logging.getLogger(__name__)
+KUBERNETES_ERRORS = (ApiException, ConfigException, HTTPError, OSError)
+WRITE_TIMEOUT = 30
+READ_TIMEOUT = 5
 
 
 class WorkloadError(Exception):
@@ -42,87 +48,109 @@ def deploy_service(name: str, archive: Path, cluster: str):
     namespace = f"idp-{workload_id}"
     image = f"{name}:idp-{workload_id}"
     context = f"kind-{cluster}"
-    kubectl = ("kubectl", f"--context={context}")
-    scoped = (*kubectl, f"--namespace={namespace}")
+    try:
+        api_client = config.new_client_from_config(context=context, persist_config=False)
+    except KUBERNETES_ERRORS as exc:
+        logger.warning("Could not load Kubernetes context %s: %s", context, exc)
+        raise WorkloadError(f"Could not load Kubernetes context {context}.") from exc
+
+    with api_client:
+        with provision_workload(api_client, archive, name, cluster, namespace, image):
+            yield {
+                "context": context,
+                "namespace": namespace,
+                "deployment_name": name,
+                "service_name": name,
+                "image": image,
+            }
+
+
+@contextmanager
+def provision_workload(api_client, archive: Path, name: str, cluster: str, namespace: str, image: str):
+    core = client.CoreV1Api(api_client)
+    apps = client.AppsV1Api(api_client)
     namespace_attempted = False
     build_attempted = False
 
     try:
-        run_command(*kubectl, "get", "--raw=/readyz")
+        core.get_api_resources(_request_timeout=READ_TIMEOUT)
         with TemporaryDirectory() as directory, ZipFile(archive) as scaffold:
             staging = Path(directory)
             build_context = staging / "build"
             build_context.mkdir()
             for filename in ("Dockerfile", "requirements.txt", "main.py"):
                 (build_context / filename).write_bytes(scaffold.read(f"{name}/{filename}"))
-            create_deployment_yaml(staging, name, image)
-            service_manifest = staging / "service.yaml"
-            service_manifest.write_bytes(scaffold.read(f"{name}/service.yaml"))
+            deployment = yaml.safe_load(scaffold.read(f"{name}/deployment.yaml"))
+            deployment["spec"]["template"]["spec"]["containers"][0]["image"] = image
+            service = yaml.safe_load(scaffold.read(f"{name}/service.yaml"))
 
             build_attempted = True
             run_command("docker", "build", "--tag", image, str(build_context), timeout=600)
             run_command("kind", "load", "docker-image", image, f"--name={cluster}", timeout=180)
             namespace_attempted = True
-            run_command(*kubectl, "create", "namespace", namespace)
-            run_command(
-                *scoped, "apply", "-f", str(staging / "deployment.yaml"), "-f", str(service_manifest),
+            core.create_namespace(
+                client.V1Namespace(metadata=client.V1ObjectMeta(name=namespace)),
+                _request_timeout=WRITE_TIMEOUT,
             )
-        yield {
-            "context": context,
-            "namespace": namespace,
-            "deployment_name": name,
-            "service_name": name,
-            "image": image,
-        }
-    except Exception:
+            apps.create_namespaced_deployment(namespace, deployment, _request_timeout=WRITE_TIMEOUT)
+            core.create_namespaced_service(namespace, service, _request_timeout=WRITE_TIMEOUT)
+        yield
+    except Exception as exc:
         if namespace_attempted:
-            cleanup(*kubectl, "delete", "namespace", namespace, "--ignore-not-found", "--wait=false")
+            delete_namespace(core, namespace)
         if build_attempted:
             cleanup("docker", "image", "rm", image)
+        if isinstance(exc, KUBERNETES_ERRORS):
+            logger.warning("Kubernetes provisioning failed for %s: %s", namespace, exc)
+            raise WorkloadError("Kubernetes provisioning failed. Check the backend logs.") from exc
         raise
 
 
 def workload_status(context: str, namespace: str, name: str) -> tuple[str, str | None]:
     try:
-        output = run_command(
-            "kubectl", f"--context={context}", f"--namespace={namespace}",
-            "get", "deployments,pods", "-o", "json", "--request-timeout=5s", timeout=8,
-        )
-        resources = json.loads(output)["items"]
-    except (WorkloadError, ValueError, KeyError):
+        with config.new_client_from_config(context=context, persist_config=False) as api_client:
+            deployment = client.AppsV1Api(api_client).read_namespaced_deployment(
+                name, namespace, _request_timeout=READ_TIMEOUT,
+            )
+            pods = client.CoreV1Api(api_client).list_namespaced_pod(
+                namespace, label_selector=f"app={name}", _request_timeout=READ_TIMEOUT,
+            ).items
+    except KUBERNETES_ERRORS as exc:
+        if isinstance(exc, ApiException) and exc.status == 404:
+            return "Unknown", "Deployment is missing from the cluster."
         return "Unknown", "Could not read Kubernetes state."
 
-    deployment = next(
-        (item for item in resources
-         if item["kind"] == "Deployment" and item["metadata"]["name"] == name),
-        None,
-    )
-    if deployment is None:
-        return "Unknown", "Deployment is missing from the cluster."
-
     waiting_reasons = []
-    for pod in resources:
-        metadata = pod["metadata"]
-        if (pod["kind"] != "Pod" or metadata.get("deletionTimestamp")
-                or metadata.get("labels", {}).get("app") != name):
+    for pod in pods:
+        if pod.metadata.deletion_timestamp or pod.status is None:
             continue
-        for container in pod.get("status", {}).get("containerStatuses", []):
-            reason = container.get("state", {}).get("waiting", {}).get("reason")
+        for container in pod.status.container_statuses or []:
+            waiting = container.state.waiting if container.state else None
+            reason = waiting.reason if waiting else None
             if reason == "CrashLoopBackOff":
                 return reason, "A container is repeatedly exiting."
             if reason:
                 waiting_reasons.append(reason)
 
-    status = deployment.get("status", {})
-    desired = deployment["spec"].get("replicas", 1)
+    status = deployment.status
+    desired = deployment.spec.replicas if deployment.spec.replicas is not None else 1
     if desired == 0:
         return "Pending", "Deployment is scaled to zero."
-    if (status.get("observedGeneration", 0) >= deployment["metadata"]["generation"]
-            and status.get("updatedReplicas", 0) == desired
-            and status.get("replicas", 0) == desired
-            and status.get("availableReplicas", 0) >= desired):
+    if (status is not None
+            and (status.observed_generation or 0) >= deployment.metadata.generation
+            and status.updated_replicas == desired
+            and status.replicas == desired
+            and (status.available_replicas or 0) >= desired):
         return "Running", None
     return "Pending", next(iter(waiting_reasons), "Waiting for the Deployment to become available.")
+
+
+def delete_namespace(core: client.CoreV1Api, namespace: str) -> None:
+    try:
+        core.delete_namespace(namespace, _request_timeout=WRITE_TIMEOUT)
+    except KUBERNETES_ERRORS as exc:
+        if not isinstance(exc, ApiException) or exc.status != 404:
+            logger.warning("Cleanup failed for namespace %s: %s", namespace, exc)
 
 
 def cleanup(*argv: str) -> None:
