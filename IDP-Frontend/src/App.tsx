@@ -1,12 +1,60 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { useCreateService } from "./hooks/useCreateService";
-import { downloadServiceZip, generateService, listServices, type TrackedService } from "./api/services";
+import { downloadServiceZip, generateService, getServiceLogs, listServices, type TrackedService } from "./api/services";
 import "./App.css";
 
 const statuses = ["Running", "Pending", "CrashLoopBackOff", "Unknown"] as const;
 type Status = TrackedService["status"];
+
+function ServiceLogs({ service }: { service: TrackedService }) {
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  const logs = useQuery({
+    queryKey: ["service-logs", service.id],
+    queryFn: ({ signal }) => getServiceLogs(service.id, signal),
+    enabled: open,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const detail = isAxiosError<{ detail?: string }>(logs.error)
+    ? logs.error.response?.data.detail
+    : undefined;
+
+  return (
+    <div className="service-logs">
+      <button className="button secondary compact" type="button" aria-expanded={open}
+        aria-controls={panelId} onClick={() => setOpen(!open)}>
+        {open ? "Hide Logs" : "View Logs"}
+      </button>
+      <section id={panelId} aria-label={`${service.name} logs`} hidden={!open}>
+        {open && (
+          <>
+            <div className="log-toolbar">
+              <p>Up to 200 recent lines per container</p>
+              <button className="button secondary compact" type="button" disabled={logs.isFetching}
+                onClick={() => void logs.refetch()}>
+                Refresh Logs
+              </button>
+            </div>
+            {logs.isFetching && <p role="status">Reading Kubernetes logs…</p>}
+            {logs.isError && <p className="notice error" role="alert">{detail ?? "Could not load service logs."}</p>}
+            {logs.isSuccess && logs.data.length === 0 && <p>No matching pods found.</p>}
+            {logs.data?.map((entry) => (
+              <div className="container-log" key={`${entry.pod}/${entry.container}`}>
+                <h4>{entry.pod} / {entry.container}{entry.previous ? " (previous instance)" : ""}</h4>
+                {entry.logs
+                  ? <pre tabIndex={0} aria-label={`Logs for ${entry.pod} / ${entry.container}`}>{entry.logs}</pre>
+                  : <p>{entry.detail ?? "This container has not written any logs."}</p>}
+              </div>
+            ))}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
 
 function ServiceRow({ service }: { service: TrackedService }) {
   const [copyFeedback, setCopyFeedback] = useState("");
@@ -41,6 +89,7 @@ function ServiceRow({ service }: { service: TrackedService }) {
         </div>
         <div><span className="status-pill" data-status={service.status}>{service.status}</span></div>
       </div>
+      {command && <ServiceLogs service={service} />}
       {service.status === "Running" && command && (
         <details className="connection">
           <summary>Connect locally</summary>

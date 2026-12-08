@@ -14,7 +14,7 @@ from app.models.service import Service
 from app.schemas.service import CreateServiceRequest
 from app.services import generator
 from app.services.kubernetes import WorkloadError
-from app.services.service import DuplicateServiceError, create_service, list_services
+from app.services.service import DuplicateServiceError, create_service, get_service_logs, list_services
 
 
 class CreateServiceTests(TestCase):
@@ -134,3 +134,39 @@ class CreateServiceTests(TestCase):
         missing = list_services(self.db)[0]
         self.assertEqual(missing["status"], "Unknown")
         self.assertEqual(missing["detail"], "Deployment is missing from the cluster.")
+
+    def test_reads_logs_from_saved_workload_and_keeps_other_container_output(self):
+        created = create_service(self.db, self.payload, "dev")
+        pod = client.V1Pod(
+            metadata=client.V1ObjectMeta(name="auth-service-pod"),
+            spec=client.V1PodSpec(containers=[
+                client.V1Container(name="auth-service"),
+                client.V1Container(name="sidecar"),
+            ]),
+            status=client.V1PodStatus(container_statuses=[client.V1ContainerStatus(
+                name="auth-service", image=created["image"], image_id="image-id",
+                ready=False, restart_count=2,
+                state=client.V1ContainerState(
+                    waiting=client.V1ContainerStateWaiting(reason="CrashLoopBackOff"),
+                ),
+            )]),
+        )
+        self.core.list_namespaced_pod.return_value.items.append(pod)
+        self.core.read_namespaced_pod_log.side_effect = ["Startup failed\n", ApiException(status=404)]
+
+        app, sidecar = get_service_logs(self.db, created["id"])
+
+        self.load_client.assert_called_with(context="kind-dev", persist_config=False)
+        self.core.list_namespaced_pod.assert_called_once_with(
+            created["namespace"], label_selector="app=auth-service", _request_timeout=5,
+        )
+        self.assertEqual(app, {
+            "pod": "auth-service-pod", "container": "auth-service", "previous": True,
+            "logs": "Startup failed\n", "detail": None,
+        })
+        self.assertEqual(sidecar["logs"], "")
+        self.assertIsNotNone(sidecar["detail"])
+        self.core.read_namespaced_pod_log.assert_any_call(
+            name="auth-service-pod", namespace=created["namespace"], container="auth-service",
+            previous=True, tail_lines=200, limit_bytes=65536, _request_timeout=5,
+        )

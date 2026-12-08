@@ -27,6 +27,19 @@ export const listServices = async () => {
   return data;
 };
 
+export type ContainerLog = {
+  pod: string;
+  container: string;
+  previous: boolean;
+  logs: string;
+  detail: string | null;
+};
+
+export const getServiceLogs = async (serviceId: number, signal: AbortSignal) => {
+  const { data } = await axiosInstance.get<ContainerLog[]>(`/services/${serviceId}/logs`, { signal });
+  return data;
+};
+
 export const createService = async (payload: { name: string; runtime: string }) => {
   const { data } = await axiosInstance.post<CreatedService>("/services", payload);
   return data;

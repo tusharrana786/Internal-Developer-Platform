@@ -95,6 +95,11 @@ select { padding: 6px 8px; font-size: .85rem; min-width: 0; }
 .command { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 12px; background: #f2f5f8; border-radius: 7px; }
 .command code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .connection-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+.service-logs { margin: 10px 0 0 44px; font-size: .85rem; color: var(--muted); }
+.log-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-block: 10px 6px; }
+.container-log { margin-top: 10px; overflow-wrap: anywhere; }
+.container-log h4 { margin: 0 0 5px; color: #25394c; }
+.container-log pre { margin: 0; padding: 12px; max-height: 18rem; overflow: auto; white-space: pre-wrap; background: #122437; color: #e8f1f7; border-radius: 8px; }
 .catalog-message { padding: 14px 22px; }
 .empty-state { border-top: 1px solid var(--border); display: grid; justify-items: center; padding: 30px 18px; text-align: center; }
 .empty-state .tile-icon { margin-bottom: 9px; }
@@ -122,5 +127,5 @@ select { padding: 6px 8px; font-size: .85rem; min-width: 0; }
   .workload-grid { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
   .workload-location { grid-row: 2; grid-column: 1 / -1; margin-left: 44px; }
   .workload-grid > :last-child { grid-row: 1; grid-column: 2; }
-  .connection { margin-left: 0; }
+  .connection, .service-logs { margin-left: 0; }
 }

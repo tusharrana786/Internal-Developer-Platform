@@ -14,6 +14,7 @@ The current prototype runs locally. React and Vite provide the UI, FastAPI expos
 | 4 · Local Kubernetes | **Create Service** loads the image into kind, applies a Deployment and Service, and waits for readiness before committing the catalog entry. | Workload lifecycle controls and ingress. |
 | 5 · Deploy and track services | **Create Service** saves the workload after applying manifests. The dashboard polls Kubernetes and shows live workload status. | Workload lifecycle controls and ingress. |
 | 6 · Python Kubernetes client | **Create Service** creates Kubernetes resources through the Python client. The dashboard reads Deployment and Pod status through the same client. | Workload lifecycle controls and ingress. |
+| 7 · Logs | **View Logs** reads recent container output directly from Kubernetes. | |
 
 The standalone ZIP action accepts any valid scaffold name and always produces FastAPI. The create action requires `runtime: "fastapi"`. Git provisioning, image publishing, ingress, and monitoring are future work.
 
@@ -78,6 +79,14 @@ Open `http://localhost:5173`. The frontend points to `http://localhost:8000`, an
 5. Run `npm run lint` and `npm run build` from `IDP-Frontend`.
 
 Invalid create requests return `422`, duplicate catalog names return `409`, and provisioning failures return `503`. If provisioning fails before the workload is recorded, the backend rolls back the catalog insert and attempts to delete the workload namespace and local Docker image. Once manifests are applied and the catalog commit succeeds, startup failures stay visible on the dashboard. Existing catalog entries from earlier stages have no saved workload reference and show **Unknown**.
+
+## View container logs
+
+On a tracked workload, click **View Logs**. The panel groups output by pod and container. Click **Refresh Logs** to fetch another snapshot. After opening the forwarded health endpoint, refresh to see the HTTP request in the FastAPI server output.
+
+`GET /services/{service_id}/logs` uses the catalog's saved Kubernetes context and namespace. It lists Pods with the service's `app` label and calls `CoreV1Api.read_namespaced_pod_log` for each application container. Each entry includes the pod name, container name, whether the output is from the previous instance, and up to 200 recent lines and 64 KiB of output. When a container is waiting after a restart, the viewer requests the previous instance's logs. Cluster credentials need permission to list `pods` and get `pods/log` in the workload namespace.
+
+A **Pod** is Kubernetes' unit of scheduling. It can contain one or more **containers**, each running its own processes from an image. Kubernetes captures each container's standard output and standard error separately. For example, if the Deployment has two replicas, each Pod's FastAPI access logs show the requests handled by that replica. A replacement Pod has its own log output.
 
 ## Inspect live cluster state
 

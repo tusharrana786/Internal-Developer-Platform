@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -7,7 +7,7 @@ from app.db.dependencies import get_db
 from app.schemas.service import CreateServiceRequest, GenerateServiceRequest, ServiceName
 from app.services.generator import GENERATED_DIR, generate_fastapi_service
 from app.services.kubernetes import WorkloadError
-from app.services.service import DuplicateServiceError, create_service, list_services
+from app.services.service import DuplicateServiceError, create_service, get_service_logs, list_services
 
 router = APIRouter()
 
@@ -15,6 +15,18 @@ router = APIRouter()
 @router.get("/services")
 def list_services_endpoint(db: Session = Depends(get_db)):
     return list_services(db)
+
+
+@router.get("/services/{service_id}/logs")
+def service_logs_endpoint(service_id: int, response: Response, db: Session = Depends(get_db)):
+    try:
+        logs = get_service_logs(db, service_id)
+    except WorkloadError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if logs is None:
+        raise HTTPException(status_code=404, detail="No Kubernetes workload found for this service.")
+    response.headers["Cache-Control"] = "no-store"
+    return logs
 
 
 @router.post("/services")

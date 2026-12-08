@@ -16,6 +16,8 @@ logger = logging.getLogger(__name__)
 KUBERNETES_ERRORS = (ApiException, ConfigException, HTTPError, OSError)
 WRITE_TIMEOUT = 30
 READ_TIMEOUT = 5
+LOG_TAIL_LINES = 200
+LOG_LIMIT_BYTES = 65536
 
 
 class WorkloadError(Exception):
@@ -143,6 +145,46 @@ def workload_status(context: str, namespace: str, name: str) -> tuple[str, str |
             and (status.available_replicas or 0) >= desired):
         return "Running", None
     return "Pending", next(iter(waiting_reasons), "Waiting for the Deployment to become available.")
+
+
+def workload_logs(context: str, namespace: str, name: str) -> list[dict]:
+    try:
+        with config.new_client_from_config(context=context, persist_config=False) as api_client:
+            core = client.CoreV1Api(api_client)
+            pods = core.list_namespaced_pod(
+                namespace, label_selector=f"app={name}", _request_timeout=READ_TIMEOUT,
+            ).items
+            entries = []
+            for pod in sorted(pods, key=lambda pod: pod.metadata.name):
+                statuses = {
+                    status.name: status
+                    for status in (pod.status.container_statuses or [] if pod.status else [])
+                }
+                for container in pod.spec.containers:
+                    status = statuses.get(container.name)
+                    previous = bool(status and status.restart_count and status.state and status.state.waiting)
+                    entry = {
+                        "pod": pod.metadata.name,
+                        "container": container.name,
+                        "previous": previous,
+                        "logs": "",
+                        "detail": None,
+                    }
+                    try:
+                        entry["logs"] = core.read_namespaced_pod_log(
+                            name=pod.metadata.name, namespace=namespace, container=container.name,
+                            previous=previous, tail_lines=LOG_TAIL_LINES, limit_bytes=LOG_LIMIT_BYTES,
+                            _request_timeout=READ_TIMEOUT,
+                        )
+                    except ApiException as exc:
+                        if exc.status not in (400, 404):
+                            raise
+                        entry["detail"] = "Kubernetes has no logs available for this container instance."
+                    entries.append(entry)
+            return entries
+    except KUBERNETES_ERRORS as exc:
+        logger.warning("Could not read pod logs in namespace %s (%s)", namespace, type(exc).__name__)
+        raise WorkloadError("Could not read logs from Kubernetes.") from exc
 
 
 def delete_namespace(core: client.CoreV1Api, namespace: str) -> None:
