@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.models.service import Service, ServiceWorkload
 from app.schemas.service import CreateServiceRequest
 from app.services.generator import generate_fastapi_service
-from app.services.kubernetes import deploy_service, scale_deployment, workload_logs, workload_status
+from app.services.kubernetes import deploy_service, scale_deployment, workload_logs, workload_status, workload_url
 
 
 class DuplicateServiceError(Exception):
@@ -67,15 +67,17 @@ def list_services(db: Session):
     db.rollback()
 
     for service in services:
+        url = None
         if service["context"] and service["namespace"]:
             status, detail, desired, available = workload_status(
                 service["context"], service["namespace"], service["name"],
             )
+            url = workload_url(service["context"], service["namespace"], service["name"])
         else:
             status, detail = "Unknown", "This catalog entry predates workload tracking."
             desired = available = None
         service.update(
-            status=status, detail=detail, service_name=service["name"],
+            status=status, detail=detail, service_name=service["name"], url=url,
             desired_replicas=desired, available_replicas=available,
         )
     return services

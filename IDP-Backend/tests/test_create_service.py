@@ -30,6 +30,8 @@ class CreateServiceTests(TestCase):
         self.load_client = self.enterContext(patch("kubernetes.config.new_client_from_config"))
         self.apps = self.enterContext(patch("kubernetes.client.AppsV1Api")).return_value
         self.core = self.enterContext(patch("kubernetes.client.CoreV1Api")).return_value
+        self.networking = self.enterContext(patch("kubernetes.client.NetworkingV1Api")).return_value
+        self.networking.read_namespaced_ingress.side_effect = ApiException(status=404)
         self.core.list_namespaced_pod.return_value = client.V1PodList(items=[])
         self.payload = CreateServiceRequest(name="auth-service", runtime="fastapi")
 
@@ -70,13 +72,25 @@ class CreateServiceTests(TestCase):
         self.assertEqual(deployment["spec"]["selector"]["matchLabels"], {"app": name})
         self.assertEqual(service["spec"]["selector"], pod_template["metadata"]["labels"])
         self.assertEqual(service["spec"]["ports"][0]["targetPort"], container["ports"][0]["containerPort"])
+        ingress_namespace, ingress = self.networking.create_namespaced_ingress.call_args.args
+        rule, = ingress["spec"]["rules"]
+        self.assertEqual(ingress_namespace, namespace)
+        self.assertEqual(ingress["metadata"]["name"], name)
+        self.assertEqual(ingress["spec"]["ingressClassName"], "traefik")
+        self.assertEqual(rule["host"], "auth-service.myplatform.local")
+        self.assertEqual(rule["http"]["paths"], [{
+            "path": "/",
+            "pathType": "Prefix",
+            "backend": {"service": {"name": name, "port": {"number": service["spec"]["ports"][0]["port"]}}},
+        }])
+        self.assertEqual(result["url"], "http://auth-service.myplatform.local")
         self.apps.read_namespaced_deployment.assert_not_called()
         with self.assertRaises(DuplicateServiceError):
             create_service(self.db, self.payload, "dev")
         self.assertEqual(self.run.call_count, 2)
 
-    def test_failed_service_creation_cleans_up_and_allows_retry(self):
-        self.core.create_namespaced_service.side_effect = ApiException(status=500)
+    def test_failed_ingress_creation_cleans_up_and_allows_retry(self):
+        self.networking.create_namespaced_ingress.side_effect = ApiException(status=500)
         with self.assertRaises(WorkloadError):
             create_service(self.db, self.payload, "kind")
 
@@ -86,8 +100,28 @@ class CreateServiceTests(TestCase):
         commands = [call.args[0] for call in self.run.call_args_list]
         self.assertEqual(commands[-1], ("docker", "image", "rm", commands[0][-2]))
 
-        self.core.create_namespaced_service.side_effect = None
+        self.networking.create_namespaced_ingress.side_effect = None
         self.assertEqual(create_service(self.db, self.payload, "kind")["name"], self.payload.name)
+
+    def test_lists_url_only_when_ingress_exists(self):
+        created = create_service(self.db, self.payload, "dev")
+        self.apps.read_namespaced_deployment.return_value = client.V1Deployment(
+            spec=client.V1DeploymentSpec(
+                replicas=1, selector=client.V1LabelSelector(), template=client.V1PodTemplateSpec(),
+            ),
+        )
+        self.assertIsNone(list_services(self.db)[0]["url"])
+        self.networking.read_namespaced_ingress.side_effect = None
+        self.networking.read_namespaced_ingress.return_value = client.V1Ingress(
+            spec=client.V1IngressSpec(
+                ingress_class_name="traefik",
+                rules=[client.V1IngressRule(host="auth-service.myplatform.local")],
+            ),
+        )
+        self.assertEqual(list_services(self.db)[0]["url"], created["url"])
+        self.assertEqual(self.networking.read_namespaced_ingress.call_args.args, (
+            self.payload.name, created["namespace"],
+        ))
 
     def test_creates_secret_and_configures_environment_without_values_in_deployment(self):
         self.core.patch_namespaced_secret.side_effect = ApiException(status=404)

@@ -11,14 +11,15 @@ The current prototype runs locally. React and Vite provide the UI, FastAPI expos
 | 1 · Service catalog | PostgreSQL stores service records with a unique name and a generated ID. | List, read, update, and delete endpoints and their UI. |
 | 2 · Boilerplate generation | **Generate & Download ZIP** sends `POST /services/generate`, then downloads the archive through `GET /services/download/{service_name}`. Both routes validate scaffold names. The backend writes the service folder and atomically publishes the ZIP under `IDP-Backend/generated/`. | Define artifact retention. |
 | 3 · Docker integration | Docker builds images for generated FastAPI services. | Image publishing. |
-| 4 · Local Kubernetes | **Create Service** loads the image into kind, applies a Deployment and Service, and waits for readiness before committing the catalog entry. | Workload lifecycle controls and ingress. |
-| 5 · Deploy and track services | **Create Service** saves the workload after applying manifests. The dashboard polls Kubernetes and shows live workload status. | Workload lifecycle controls and ingress. |
-| 6 · Python Kubernetes client | **Create Service** creates Kubernetes resources through the Python client. The dashboard reads Deployment and Pod status through the same client. | Workload lifecycle controls and ingress. |
+| 4 · Local Kubernetes | **Create Service** loads the image into kind and applies a Deployment and Service. | Workload lifecycle controls. |
+| 5 · Deploy and track services | **Create Service** saves the workload after applying manifests. The dashboard polls Kubernetes and shows live workload status. | |
+| 6 · Python Kubernetes client | **Create Service** creates Kubernetes resources through the Python client. The dashboard reads Deployment and Pod status through the same client. | |
 | 7 · Logs | **View Logs** reads recent container output directly from Kubernetes. | |
 | 8 · Scaling | **Scale Service** updates the desired replica count and shows available replicas as Kubernetes reconciles the Deployment. | |
 | 9 · Secrets | **Environment Variables** saves credentials in a Kubernetes Secret and rolls out the service with the updated environment. | |
+| 10 · Domains | **Create Service** provisions `http://<name>.myplatform.local` through a Kubernetes Ingress. The catalog links to the service's health endpoint. | |
 
-The standalone ZIP action accepts any valid scaffold name and always produces FastAPI. The create action requires `runtime: "fastapi"`. Git provisioning, image publishing, ingress, and monitoring are future work.
+The standalone ZIP action accepts any valid scaffold name and always produces FastAPI. The create action requires `runtime: "fastapi"`. Git provisioning, image publishing, and monitoring are future work.
 
 For `auth-service`, the ZIP contains these files under `auth-service/`:
 
@@ -72,10 +73,49 @@ npm run dev -- --port 5173 --strictPort
 
 Open `http://localhost:5173`. The frontend points to `http://localhost:8000`, and the backend allows the `http://localhost:5173` origin.
 
+## Local service domains
+
+New deployments get one Ingress in their workload namespace. `POST /services` returns its base `url`, and `GET /services` returns that URL when the Ingress is present. Earlier deployments remain accessible through **Connect locally**. The backend's cluster credentials need `create` and `get` access to `ingresses` in the `networking.k8s.io` API group.
+
+Set up the shared routing once for the local cluster. Use Helm and kubectl, and set `$context` to match the backend's `KIND_CLUSTER_NAME`.
+
+```powershell
+$context = 'kind-idp-cluster'
+helm repo add traefik https://traefik.github.io/charts
+helm repo update traefik
+helm upgrade --install traefik traefik/traefik --kube-context $context --namespace traefik --create-namespace --set service.type=ClusterIP --wait
+kubectl --context $context -n traefik port-forward --address 127.0.0.1 service/traefik 80:80
+```
+
+Keep the shared forward running. It serves every domain on local HTTP port 80. [Traefik Kubernetes setup](https://doc.traefik.io/traefik/setup/kubernetes/)
+
+From the repository root in a second terminal, start the wildcard DNS server. Local TCP and UDP port 53 must be available.
+
+```powershell
+$corefile = (Resolve-Path .\local-dns.Corefile).Path
+docker run -d --name idp-local-dns --publish 127.0.0.1:53:53/udp --publish 127.0.0.1:53:53/tcp --mount "type=bind,source=$corefile,target=/Corefile,readonly" coredns/coredns:1.14.2 -conf /Corefile
+```
+
+In an administrator PowerShell terminal, route Windows DNS queries for this suffix to CoreDNS. Run this once per workstation. Configure browser Secure DNS to use the system resolver if it bypasses the rule for `.local`.
+
+```powershell
+Add-DnsClientNrptRule -Namespace '.myplatform.local' -NameServers '127.0.0.1' -DisplayName 'IDP local service domains'
+Clear-DnsClientCache
+Resolve-DnsName auth-service-demo.myplatform.local -Type A -DnsOnly
+```
+
+Expect `127.0.0.1`, even before creating that service. After creating `auth-service-demo` and waiting for **Running**, open `http://auth-service-demo.myplatform.local/health` and expect `{"status":"ok"}`. If DNS fails, try `curl.exe --noproxy '*' --resolve auth-service-demo.myplatform.local:80:127.0.0.1 http://auth-service-demo.myplatform.local/health` to check the HTTP route directly. Use `kubectl --context $context get ingress -A` to inspect host rules. [CoreDNS template plugin](https://coredns.io/plugins/template/) · [Windows DNS policy](https://learn.microsoft.com/powershell/module/dnsclient/add-dnsclientnrptrule)
+
+- **DNS** resolves each service hostname to the shared loopback IP.
+- **Ingress** declares which Kubernetes Service and port receive requests for that hostname. [Kubernetes Ingress](https://kubernetes.io/docs/concepts/services-networking/ingress/)
+- **Reverse proxy** is Traefik's role at request time. It reads the HTTP `Host` header, matches the Ingress rule, and forwards the request to the service's ready Pods. [Traefik Ingress provider](https://doc.traefik.io/traefik/reference/install-configuration/providers/kubernetes/kubernetes-ingress/)
+
+To tear down local routing, stop the port-forward with Ctrl+C, run `docker rm -f idp-local-dns`, and remove the **IDP local service domains** NRPT rule from an administrator PowerShell terminal.
+
 ## Smoke check
 
 1. Open `http://localhost:8000/health` and expect `{"status":"healthy"}`. This endpoint reports API liveness.
-2. Enter a fresh name such as `auth-service-demo` and click **Create Service**. The dashboard refreshes every five seconds while the tab is active. Once the service shows **Running**, run its port-forward command and open the health link. Expect `{"status":"ok"}`. Keep the command running while accessing the forwarded Service.
+2. Enter a fresh name such as `auth-service-demo` and click **Create Service**. The dashboard refreshes every five seconds while the tab is active. Once the service shows **Running**, open its domain link with the shared routing above or use **Connect locally** to forward the Service directly. Expect `{"status":"ok"}`.
 3. Click **Generate & Download ZIP**. Expect a ZIP containing the five files above under one top-level service folder. Check that the Deployment pod labels match the Service selector.
 4. From `IDP-Backend`, run `.\.venv\Scripts\python.exe -m unittest discover -s tests` to check scaffold generation and the create workflow with an in-memory catalog, mocked Docker and kind commands, and mocked Kubernetes API calls.
 5. Run `npm run lint` and `npm run build` from `IDP-Frontend`.

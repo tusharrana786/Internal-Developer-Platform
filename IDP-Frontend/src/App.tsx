@@ -142,6 +142,7 @@ function ServiceRow({ service }: { service: TrackedService }) {
         </div>
         <div><span className="status-pill" data-status={service.status}>{service.status}</span></div>
       </div>
+      {service.url && <a href={`${service.url}/health`}>{new URL(service.url).hostname}/health</a>}
       {command && <ServiceScale service={service} />}
       {command && <ServiceLogs service={service} />}
       {service.status === "Running" && command && (

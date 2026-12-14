@@ -9,6 +9,7 @@ type CreatedService = {
   deployment_name: string;
   service_name: string;
   image: string;
+  url: string;
   status: "Pending";
 };
 
@@ -18,6 +19,7 @@ export type TrackedService = {
   context: string | null;
   namespace: string | null;
   service_name: string;
+  url: string | null;
   status: "Running" | "Pending" | "CrashLoopBackOff" | "Unknown";
   detail: string | null;
   desired_replicas: number | null;

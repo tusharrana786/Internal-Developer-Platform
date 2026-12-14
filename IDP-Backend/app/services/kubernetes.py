@@ -20,6 +20,8 @@ READ_TIMEOUT = 5
 LOG_TAIL_LINES = 200
 LOG_LIMIT_BYTES = 65536
 ENVIRONMENT_SECRET = "idp-environment"
+SERVICE_DOMAIN = "myplatform.local"
+INGRESS_CLASS = "traefik"
 
 
 class WorkloadError(Exception):
@@ -69,6 +71,7 @@ def deploy_service(name: str, archive: Path, cluster: str):
                 "namespace": namespace,
                 "deployment_name": name,
                 "service_name": name,
+                "url": f"http://{name}.{SERVICE_DOMAIN}",
                 "image": image,
             }
 
@@ -102,6 +105,27 @@ def provision_workload(api_client, archive: Path, name: str, cluster: str, names
             )
             apps.create_namespaced_deployment(namespace, deployment, _request_timeout=WRITE_TIMEOUT)
             core.create_namespaced_service(namespace, service, _request_timeout=WRITE_TIMEOUT)
+            client.NetworkingV1Api(api_client).create_namespaced_ingress(
+                namespace,
+                {
+                    "metadata": {"name": name},
+                    "spec": {
+                        "ingressClassName": INGRESS_CLASS,
+                        "rules": [{
+                            "host": f"{name}.{SERVICE_DOMAIN}",
+                            "http": {"paths": [{
+                                "path": "/",
+                                "pathType": "Prefix",
+                                "backend": {"service": {
+                                    "name": name,
+                                    "port": {"number": service["spec"]["ports"][0]["port"]},
+                                }},
+                            }]},
+                        }],
+                    },
+                },
+                _request_timeout=WRITE_TIMEOUT,
+            )
         yield
     except Exception as exc:
         if namespace_attempted:
@@ -112,6 +136,22 @@ def provision_workload(api_client, archive: Path, name: str, cluster: str, names
             logger.warning("Kubernetes provisioning failed for %s: %s", namespace, exc)
             raise WorkloadError("Kubernetes provisioning failed. Check the backend logs.") from exc
         raise
+
+
+def workload_url(context: str, namespace: str, name: str) -> str | None:
+    host = f"{name}.{SERVICE_DOMAIN}"
+    try:
+        with config.new_client_from_config(context=context, persist_config=False) as api_client:
+            ingress = client.NetworkingV1Api(api_client).read_namespaced_ingress(
+                name, namespace, _request_timeout=READ_TIMEOUT,
+            )
+        if ingress.spec and ingress.spec.ingress_class_name == INGRESS_CLASS:
+            if any(rule.host == host for rule in ingress.spec.rules or []):
+                return f"http://{host}"
+    except KUBERNETES_ERRORS as exc:
+        if not isinstance(exc, ApiException) or exc.status != 404:
+            logger.debug("Could not read Ingress for %s/%s", namespace, name)
+    return None
 
 
 def scale_deployment(context: str, namespace: str, name: str, replicas: int) -> int:
