@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.controllers.environmentController import router as environment_router
 from app.controllers.healthController import router as health_router
 from app.controllers.serviceController import router as service_router
 from app.core.config import settings
@@ -27,6 +28,7 @@ app.add_middleware(
 
 app.include_router(health_router)
 app.include_router(service_router)
+app.include_router(environment_router)
 
 
 @app.get("/")

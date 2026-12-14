@@ -1,12 +1,20 @@
-import { useId, useState } from "react";
+import { useId, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { useCreateService } from "./hooks/useCreateService";
+import { EnvironmentVariables } from "./EnvironmentVariables";
 import { downloadServiceZip, generateService, getServiceLogs, listServices, scaleService, type TrackedService } from "./api/services";
 import "./App.css";
 
 const statuses = ["Running", "Pending", "CrashLoopBackOff", "Unknown"] as const;
 type Status = TrackedService["status"];
+
+const environmentHash = "#environment-variables";
+const subscribeToHash = (listener: () => void) => {
+  window.addEventListener("hashchange", listener);
+  return () => window.removeEventListener("hashchange", listener);
+};
+const getHash = () => window.location.hash;
 
 function ServiceScale({ service }: { service: TrackedService }) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -157,6 +165,7 @@ function ServiceRow({ service }: { service: TrackedService }) {
 }
 
 function App() {
+  const showEnvironment = useSyncExternalStore(subscribeToHash, getHash) === environmentHash;
   const [serviceName, setServiceName] = useState("");
   const [filter, setFilter] = useState<Status | "all">("all");
   const createService = useCreateService();
@@ -188,13 +197,18 @@ function App() {
           <span>Developer Platform<small>Local workspace</small></span>
         </a>
         <nav aria-label="Dashboard sections">
-          <a href="#workloads"><span aria-hidden="true">▤</span> Service catalog</a>
+          <a href="#workloads" aria-current={showEnvironment ? undefined : "page"}><span aria-hidden="true">▤</span> Service catalog</a>
           <a href="#create-service"><span aria-hidden="true">＋</span> Create service</a>
+          <a href={environmentHash} aria-current={showEnvironment ? "page" : undefined}>Environment Variables</a>
         </nav>
         <div className="sidebar-footer"><span className="environment-dot" aria-hidden="true" /> Local Kubernetes · kind</div>
       </aside>
 
       <main id="main" className="workspace">
+        {showEnvironment ? (
+          <EnvironmentVariables services={workloads} loading={services.isPending} failed={services.isError} />
+        ) : (
+          <>
         <header className="page-header">
           <h1>Service dashboard</h1>
           <p>Deploy FastAPI services and monitor their workloads in Kubernetes.</p>
@@ -308,6 +322,8 @@ function App() {
             </>
           )}
         </section>
+          </>
+        )}
       </main>
     </div>
   );

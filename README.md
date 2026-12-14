@@ -16,6 +16,7 @@ The current prototype runs locally. React and Vite provide the UI, FastAPI expos
 | 6 · Python Kubernetes client | **Create Service** creates Kubernetes resources through the Python client. The dashboard reads Deployment and Pod status through the same client. | Workload lifecycle controls and ingress. |
 | 7 · Logs | **View Logs** reads recent container output directly from Kubernetes. | |
 | 8 · Scaling | **Scale Service** updates the desired replica count and shows available replicas as Kubernetes reconciles the Deployment. | |
+| 9 · Secrets | **Environment Variables** saves credentials in a Kubernetes Secret and rolls out the service with the updated environment. | |
 
 The standalone ZIP action accepts any valid scaffold name and always produces FastAPI. The create action requires `runtime: "fastapi"`. Git provisioning, image publishing, ingress, and monitoring are future work.
 
@@ -96,6 +97,22 @@ On a tracked workload, click **View Logs**. The panel groups output by pod and c
 `GET /services/{service_id}/logs` uses the catalog's saved Kubernetes context and namespace. It lists Pods with the service's `app` label and calls `CoreV1Api.read_namespaced_pod_log` for each application container. Each entry includes the pod name, container name, whether the output is from the previous instance, and up to 200 recent lines and 64 KiB of output. When a container is waiting after a restart, the viewer requests the previous instance's logs. Cluster credentials need permission to list `pods` and get `pods/log` in the workload namespace.
 
 A **Pod** is Kubernetes' unit of scheduling. It can contain one or more **containers**, each running its own processes from an image. Kubernetes captures each container's standard output and standard error separately. For example, if the Deployment has two replicas, each Pod's FastAPI access logs show the requests handled by that replica. A replacement Pod has its own log output.
+
+## Configure environment variables
+
+Open **Environment Variables**, choose a deployed service, and save a name and value. Try `DATABASE_URL` and `JWT_SECRET` with disposable values. The page lists saved names. To rotate a value, enter the same name and save the new value.
+
+The backend creates or updates an Opaque Secret called `idp-environment` in the service's namespace. It puts `secretKeyRef` entries in the Deployment's container environment and rolls out new Pods so they start with the updated values. A save can be retried if the Secret write succeeds and the Deployment patch fails. Cluster credentials need `get`, `create`, and `patch` on Secrets and `get` and `patch` on Deployments.
+
+Check the Secret's keys and rollout status without printing values. Use the context, namespace, and service name from the catalog.
+
+```powershell
+kubectl --context <context> -n <namespace> describe secret idp-environment
+kubectl --context <context> -n <namespace> rollout status deployment/<service-name>
+```
+
+- Use a **ConfigMap** for non-confidential settings such as `LOG_LEVEL`. Pods can consume entries as environment variables or mounted files. [Kubernetes ConfigMaps](https://kubernetes.io/docs/concepts/configuration/configmap/)
+- Use a **Secret** for credentials such as database passwords and JWT signing keys. Kubernetes represents Secret data as base64 in the API. Protect access with RBAC and configure encryption at rest for sensitive deployments. [Kubernetes Secrets](https://kubernetes.io/docs/concepts/configuration/secret/)
 
 ## Inspect live cluster state
 

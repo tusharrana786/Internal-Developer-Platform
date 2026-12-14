@@ -13,7 +13,7 @@ from app.db.database import Base
 from app.models.service import Service
 from app.schemas.service import CreateServiceRequest
 from app.services import generator
-from app.services.kubernetes import DeploymentNotFoundError, WorkloadError
+from app.services.kubernetes import DeploymentNotFoundError, WorkloadError, environment_variable_names, save_environment_variables
 from app.services.service import DuplicateServiceError, create_service, get_service_logs, list_services, scale_service
 
 
@@ -88,6 +88,38 @@ class CreateServiceTests(TestCase):
 
         self.core.create_namespaced_service.side_effect = None
         self.assertEqual(create_service(self.db, self.payload, "kind")["name"], self.payload.name)
+
+    def test_creates_secret_and_configures_environment_without_values_in_deployment(self):
+        self.core.patch_namespaced_secret.side_effect = ApiException(status=404)
+        self.core.create_namespaced_secret.return_value = client.V1Secret(data={"JWT_SECRET": "ZGVtbw=="})
+
+        names = save_environment_variables("kind-dev", "test-ns", "auth-service", {"JWT_SECRET": "demo"})
+
+        self.assertEqual(names, ["JWT_SECRET"])
+        namespace, secret = self.core.create_namespaced_secret.call_args.args
+        self.assertEqual(namespace, "test-ns")
+        self.assertEqual(secret.metadata.name, "idp-environment")
+        self.assertEqual(secret.type, "Opaque")
+        self.assertEqual(secret.data, {"JWT_SECRET": "ZGVtbw=="})
+        deployment, namespace, patch_body = self.apps.patch_namespaced_deployment.call_args.args
+        self.assertEqual((deployment, namespace), ("auth-service", "test-ns"))
+        template = patch_body["spec"]["template"]
+        entry = template["spec"]["containers"][0]["env"][0]
+        self.assertEqual(entry["valueFrom"]["secretKeyRef"], {"name": "idp-environment", "key": "JWT_SECRET"})
+        self.assertIsNone(entry["value"])
+        self.assertIn("idp.local/environment-revision", template["metadata"]["annotations"])
+
+    def test_updates_only_submitted_secret_keys_and_lists_names(self):
+        secret = client.V1Secret(data={"DATABASE_URL": "dXJs", "JWT_SECRET": "bmV3"})
+        self.core.patch_namespaced_secret.return_value = secret
+        self.core.read_namespaced_secret.return_value = secret
+
+        names = save_environment_variables("kind-dev", "test-ns", "auth-service", {"JWT_SECRET": "new"})
+
+        self.assertEqual(names, ["DATABASE_URL", "JWT_SECRET"])
+        self.assertEqual(self.core.patch_namespaced_secret.call_args.args[2], {"data": {"JWT_SECRET": "bmV3"}})
+        self.core.create_namespaced_secret.assert_not_called()
+        self.assertEqual(environment_variable_names("kind-dev", "test-ns", "auth-service"), names)
 
     def test_lists_live_status_with_saved_workload_reference(self):
         created = create_service(self.db, self.payload, "dev")

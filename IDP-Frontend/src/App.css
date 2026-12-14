@@ -29,7 +29,7 @@
 
 .sidebar nav { display: grid; gap: 6px; }
 .sidebar nav a { display: flex; gap: 10px; align-items: center; color: #dce7f1; text-decoration: none; padding: 10px 12px; border-radius: 8px; }
-.sidebar nav a:first-child { background: #233b50; }
+.sidebar nav a[aria-current="page"] { background: #233b50; }
 .sidebar nav a:hover { background: #2c485e; }
 .sidebar nav a span { width: 18px; color: #a2e1cb; text-align: center; }
 .sidebar-footer { margin-top: auto; border-top: 1px solid #314456; padding-top: 16px; display: flex; align-items: center; gap: 9px; color: #bacbdb; font-size: .79rem; }
@@ -133,4 +133,20 @@ select { padding: 6px 8px; font-size: .85rem; min-width: 0; }
   .workload-location { grid-row: 2; grid-column: 1 / -1; margin-left: 44px; }
   .workload-grid > :last-child { grid-row: 1; grid-column: 2; }
   .connection, .service-logs { margin-left: 0; }
+}
+.environment-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.environment-form > div {
+  flex: 1 1 190px;
+  min-width: 0;
+}
+
+.environment-form input {
+  width: 100%;
 }

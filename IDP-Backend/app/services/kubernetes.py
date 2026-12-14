@@ -1,5 +1,6 @@
 import logging
 import subprocess
+from base64 import b64encode
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,6 +19,7 @@ WRITE_TIMEOUT = 30
 READ_TIMEOUT = 5
 LOG_TAIL_LINES = 200
 LOG_LIMIT_BYTES = 65536
+ENVIRONMENT_SECRET = "idp-environment"
 
 
 class WorkloadError(Exception):
@@ -125,6 +127,86 @@ def scale_deployment(context: str, namespace: str, name: str, replicas: int) -> 
             raise DeploymentNotFoundError("Deployment is missing from the cluster.") from exc
         logger.warning("Could not scale deployment %s/%s (%s)", namespace, name, type(exc).__name__)
         raise WorkloadError("Could not scale the Deployment in Kubernetes.") from exc
+
+
+def environment_variable_names(context: str, namespace: str, name: str) -> list[str]:
+    try:
+        with config.new_client_from_config(context=context, persist_config=False) as api_client:
+            secret = client.CoreV1Api(api_client).read_namespaced_secret(
+                ENVIRONMENT_SECRET, namespace, _request_timeout=READ_TIMEOUT,
+            )
+            return sorted(secret.data or {})
+    except KUBERNETES_ERRORS as exc:
+        if isinstance(exc, ApiException) and exc.status == 404:
+            return []
+        logger.warning("Could not read environment variable names for %s/%s", namespace, name)
+        raise WorkloadError("Could not read environment variables from Kubernetes.") from None
+
+
+def save_environment_variables(
+    context: str, namespace: str, name: str, variables: dict[str, str],
+) -> list[str]:
+    try:
+        with config.new_client_from_config(context=context, persist_config=False) as api_client:
+            core = client.CoreV1Api(api_client)
+            apps = client.AppsV1Api(api_client)
+            apps.read_namespaced_deployment(name, namespace, _request_timeout=READ_TIMEOUT)
+            data = {key: b64encode(value.encode("utf-8")).decode("ascii") for key, value in variables.items()}
+            secret = save_environment_secret(core, namespace, data)
+            names = sorted(secret.data)
+            environment = [
+                {
+                    "name": key,
+                    "value": None,
+                    "valueFrom": {
+                        "$patch": "replace",
+                        "secretKeyRef": {"name": ENVIRONMENT_SECRET, "key": key},
+                    },
+                }
+                for key in names
+            ]
+            apps.patch_namespaced_deployment(
+                name, namespace,
+                {"spec": {"template": {
+                    "metadata": {"annotations": {"idp.local/environment-revision": uuid4().hex}},
+                    "spec": {"containers": [{"name": name, "env": environment}]},
+                }}},
+                _content_type="application/strategic-merge-patch+json",
+                _request_timeout=WRITE_TIMEOUT,
+            )
+            return names
+    except KUBERNETES_ERRORS as exc:
+        if isinstance(exc, ApiException) and exc.status == 404:
+            raise DeploymentNotFoundError("The workload is missing from Kubernetes.") from None
+        logger.warning("Could not apply environment variables for %s/%s", namespace, name)
+        raise WorkloadError("Kubernetes could not complete the update. Submit again to retry.") from None
+
+
+def save_environment_secret(core, namespace: str, data: dict[str, str]):
+    patch_options = {
+        "_content_type": "application/merge-patch+json",
+        "_request_timeout": WRITE_TIMEOUT,
+    }
+    try:
+        return core.patch_namespaced_secret(ENVIRONMENT_SECRET, namespace, {"data": data}, **patch_options)
+    except ApiException as exc:
+        if exc.status != 404:
+            raise
+
+    try:
+        return core.create_namespaced_secret(
+            namespace,
+            client.V1Secret(
+                metadata=client.V1ObjectMeta(name=ENVIRONMENT_SECRET),
+                type="Opaque",
+                data=data,
+            ),
+            _request_timeout=WRITE_TIMEOUT,
+        )
+    except ApiException as exc:
+        if exc.status != 409:
+            raise
+    return core.patch_namespaced_secret(ENVIRONMENT_SECRET, namespace, {"data": data}, **patch_options)
 
 
 def workload_status(

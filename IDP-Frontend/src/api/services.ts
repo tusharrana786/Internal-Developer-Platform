@@ -36,6 +36,20 @@ export const listServices = async () => {
   return data;
 };
 
+const environmentUrl = (serviceId: number) => `/services/${serviceId}/environment-variables`;
+
+export const listEnvironmentVariables = async (serviceId: number, signal: AbortSignal) => {
+  const { data } = await axiosInstance.get<{ names: string[] }>(environmentUrl(serviceId), { signal });
+  return data.names;
+};
+
+export const saveEnvironmentVariable = async (serviceId: number, name: string, value: string) => {
+  const { data } = await axiosInstance.patch<{ names: string[] }>(environmentUrl(serviceId), {
+    variables: { [name]: value },
+  });
+  return data.names;
+};
+
 export type ContainerLog = {
   pod: string;
   container: string;
