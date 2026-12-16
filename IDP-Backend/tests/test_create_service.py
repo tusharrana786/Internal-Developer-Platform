@@ -1,4 +1,5 @@
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -13,6 +14,7 @@ from app.db.database import Base
 from app.models.service import Service
 from app.schemas.service import CreateServiceRequest
 from app.services import generator
+from app.services.github import GitHubProvisioner, RepositoryError
 from app.services.kubernetes import DeploymentNotFoundError, WorkloadError, environment_variable_names, save_environment_variables
 from app.services.service import DuplicateServiceError, create_service, get_service_logs, list_services, scale_service
 
@@ -122,6 +124,24 @@ class CreateServiceTests(TestCase):
         self.assertEqual(self.networking.read_namespaced_ingress.call_args.args, (
             self.payload.name, created["namespace"],
         ))
+
+    def test_records_private_repository_with_workload(self):
+        github = GitHubProvisioner("demo-org", "example-token")
+        url = "https://github.com/demo-org/auth-service"
+        with patch.object(github, "provision", return_value=nullcontext(url)) as provision:
+            created = create_service(self.db, self.payload, "dev", github)
+        workload = provision.call_args.args[-1]
+        self.assertEqual(workload["namespace"], created["namespace"])
+        self.assertEqual(created["repository_url"], url)
+        self.assertEqual(self.db.get(Service, created["id"]).repository.url, url)
+
+    def test_repository_failure_rolls_back_catalog_and_namespace(self):
+        github = GitHubProvisioner("demo-org", "example-token")
+        with patch.object(github, "provision", side_effect=RepositoryError):
+            with self.assertRaises(RepositoryError):
+                create_service(self.db, self.payload, "dev", github)
+        self.assertIsNone(self.db.scalar(select(Service)))
+        self.core.delete_namespace.assert_called_once()
 
     def test_creates_secret_and_configures_environment_without_values_in_deployment(self):
         self.core.patch_namespaced_secret.side_effect = ApiException(status=404)

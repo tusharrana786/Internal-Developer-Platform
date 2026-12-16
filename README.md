@@ -2,7 +2,7 @@
 
 The goal is a self-service **Create Service** workflow that creates a Git repository, scaffolds a FastAPI app, provisions a Kubernetes Deployment and ingress, configures monitoring, and deploys the service automatically.
 
-The current prototype runs locally. React and Vite provide the UI, FastAPI exposes the API, SQLAlchemy writes service metadata to PostgreSQL, and the scaffold generator writes files to local disk.
+The platform runs locally and uses GitHub for service repositories, CI, and container images. React and Vite provide the UI, FastAPI exposes the API, and SQLAlchemy writes service metadata to PostgreSQL.
 
 ## Where we left off
 
@@ -18,8 +18,9 @@ The current prototype runs locally. React and Vite provide the UI, FastAPI expos
 | 8 · Scaling | **Scale Service** updates the desired replica count and shows available replicas as Kubernetes reconciles the Deployment. | |
 | 9 · Secrets | **Environment Variables** saves credentials in a Kubernetes Secret and rolls out the service with the updated environment. | |
 | 10 · Domains | **Create Service** provisions `http://<name>.myplatform.local` through a Kubernetes Ingress. The catalog links to the service's health endpoint. | |
+| 11 · CI/CD | **Create Service** seeds a private GitHub repository. Pushes to `main` build and publish an image to GHCR, then deploy it to kind through a shared Windows runner. | |
 
-The standalone ZIP action accepts any valid scaffold name and always produces FastAPI. The create action requires `runtime: "fastapi"`. Git provisioning, image publishing, and monitoring are future work.
+The standalone ZIP action accepts any valid scaffold name and always produces FastAPI. The create action requires `runtime: "fastapi"`. Monitoring is future work.
 
 For `auth-service`, the ZIP contains these files under `auth-service/`:
 
@@ -111,6 +112,22 @@ Expect `127.0.0.1`, even before creating that service. After creating `auth-serv
 - **Reverse proxy** is Traefik's role at request time. It reads the HTTP `Host` header, matches the Ingress rule, and forwards the request to the service's ready Pods. [Traefik Ingress provider](https://doc.traefik.io/traefik/reference/install-configuration/providers/kubernetes/kubernetes-ingress/)
 
 To tear down local routing, stop the port-forward with Ctrl+C, run `docker rm -f idp-local-dns`, and remove the **IDP local service domains** NRPT rule from an administrator PowerShell terminal.
+
+## GitHub CI/CD
+
+Set up GitHub before using **Create Service**. The platform provisions repositories in an organization, where one runner can accept jobs from multiple private repositories.
+
+1. In a GitHub organization dedicated to your trusted services, enable Actions and allow members to create private repositories. Allow private GitHub Packages creation so the publish job can create GHCR packages.
+2. In the **organization's** settings, go to **Actions → Runners → New self-hosted runner**. Register a Windows runner using GitHub's instructions and add `kind-local` under **additional labels**. Give its runner group access to all private repositories in this organization so it can pick up work for newly created repos. Keep `.\run.cmd` running. Install `docker`, `kind`, and `kubectl` on the runner's PATH and verify its Windows account can reach the cluster, for example with `kubectl --context kind-idp-cluster get deployments -A`. Use a runner host and organization where only trusted users can modify workflows. [Runner group access](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/manage-access)
+3. Create a fine-grained GitHub personal access token with the organization as its resource owner and access to all its repositories, including future ones. Grant **Administration**, **Contents**, and **Workflows** read/write permissions. Administration lets the backend create repositories and clean up repositories it just created after a failed initial push. Approve the token in the organization if required. [GitHub repository API permissions](https://docs.github.com/en/rest/repos/repos#create-an-organization-repository)
+4. Set `GITHUB_ORGANIZATION` and `GITHUB_PROVISIONING_TOKEN` in `IDP-Backend/.env`, set `KIND_CLUSTER_NAME` to the cluster the runner can reach, and restart the backend. Git must be on the backend's PATH. The provisioning token stays on the backend.
+
+Create a fresh service and open the repository link on its catalog card. The platform starts the initial kind workload and pushes the FastAPI source, Dockerfile, requirements, and `.github/workflows/deploy.yml` to the private repository's `main` branch. The generated workflow already contains its cluster, namespace, and Deployment name.
+
+- The **publish** job builds the image on GitHub, tags it with the commit SHA, and pushes to GHCR.
+- The **deploy** job uses its GitHub job token to pull the private image, loads that image into local kind, updates the existing Deployment, and waits for rollout. The workload uses `IfNotPresent` so it can start using the locally loaded image. [GitHub image publishing](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images) · [kind image loading](https://kind.sigs.k8s.io/docs/user/quick-start/#loading-an-image-into-your-cluster)
+
+Check the first run under the new repository's **Actions** tab. Then change the app's `/health` response and push to `main`. After both jobs pass, check the updated response at the existing service domain. The standalone ZIP download is still available without GitHub setup.
 
 ## Smoke check
 

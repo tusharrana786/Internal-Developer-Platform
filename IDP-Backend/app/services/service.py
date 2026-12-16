@@ -1,10 +1,13 @@
+from contextlib import nullcontext
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
-from app.models.service import Service, ServiceWorkload
+from app.models.service import Service, ServiceRepository, ServiceWorkload
 from app.schemas.service import CreateServiceRequest
 from app.services.generator import generate_fastapi_service
+from app.services.github import GitHubProvisioner
 from app.services.kubernetes import deploy_service, scale_deployment, workload_logs, workload_status, workload_url
 
 
@@ -16,6 +19,7 @@ def create_service(
     db: Session,
     payload: CreateServiceRequest,
     cluster: str,
+    github: GitHubProvisioner | None = None,
 ):
     service = Service(
         name=payload.name,
@@ -33,15 +37,21 @@ def create_service(
 
     try:
         archive = generate_fastapi_service(service.name)
-        with deploy_service(service.name, archive, cluster) as workload:
+        with (
+            deploy_service(service.name, archive, cluster) as workload,
+            (github.provision(service.name, archive, cluster, workload) if github else nullcontext()) as repository_url,
+        ):
             service.workload = ServiceWorkload(
                 context=workload["context"], namespace=workload["namespace"], image=workload["image"],
             )
+            if repository_url:
+                service.repository = ServiceRepository(url=repository_url)
             result = {
                 "id": service.id,
                 "name": service.name,
                 "runtime": service.runtime,
                 **workload,
+                "repository_url": repository_url,
                 "status": "Pending",
             }
             db.commit()
@@ -52,7 +62,9 @@ def create_service(
 
 
 def list_services(db: Session):
-    records = db.scalars(select(Service).options(joinedload(Service.workload)).order_by(Service.id)).all()
+    records = db.scalars(
+        select(Service).options(joinedload(Service.workload), joinedload(Service.repository)).order_by(Service.id)
+    ).all()
     services = [
         {
             "id": record.id,
@@ -61,6 +73,7 @@ def list_services(db: Session):
             "context": record.workload.context if record.workload else None,
             "namespace": record.workload.namespace if record.workload else None,
             "image": record.workload.image if record.workload else None,
+            "repository_url": record.repository.url if record.repository else None,
         }
         for record in records
     ]

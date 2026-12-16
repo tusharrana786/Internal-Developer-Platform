@@ -143,6 +143,7 @@ function ServiceRow({ service }: { service: TrackedService }) {
         <div><span className="status-pill" data-status={service.status}>{service.status}</span></div>
       </div>
       {service.url && <a href={`${service.url}/health`}>{new URL(service.url).hostname}/health</a>}
+      {service.repository_url && <p><a href={service.repository_url}>GitHub repository</a></p>}
       {command && <ServiceScale service={service} />}
       {command && <ServiceLogs service={service} />}
       {service.status === "Running" && command && (
@@ -278,7 +279,7 @@ function App() {
               </p>
             )}
             {createService.isSuccess && (
-              <p className="notice success" role="status">Manifests applied for {createService.data.name}.</p>
+              <p className="notice success" role="status">Created {createService.data.name}. <a href={createService.data.repository_url}>Open GitHub repository</a></p>
             )}
             {generateServiceZip.isError && <p className="notice error" role="alert">Could not download the scaffold.</p>}
             {generateServiceZip.isSuccess && (

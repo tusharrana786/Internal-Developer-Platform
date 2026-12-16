@@ -26,6 +26,7 @@ class Service(Base):
     )
 
     workload: Mapped[Optional["ServiceWorkload"]] = relationship(cascade="all, delete-orphan")
+    repository: Mapped[Optional["ServiceRepository"]] = relationship(cascade="all, delete-orphan")
 
 
 class ServiceWorkload(Base):
@@ -35,3 +36,10 @@ class ServiceWorkload(Base):
     context: Mapped[str] = mapped_column(String(255))
     namespace: Mapped[str] = mapped_column(String(63))
     image: Mapped[str] = mapped_column(String(255))
+
+
+class ServiceRepository(Base):
+    __tablename__ = "service_repositories"
+
+    service_id: Mapped[int] = mapped_column(ForeignKey("services.id"), primary_key=True)
+    url: Mapped[str] = mapped_column(String(255))

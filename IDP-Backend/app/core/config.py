@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     app_name: str = "Internal Development Platform"
     database_url: SecretStr
     kind_cluster_name: str = "kind"
+    github_organization: str = Field(default="", pattern=r"^([A-Za-z0-9]+(-[A-Za-z0-9]+)*)?$")
+    github_provisioning_token: SecretStr | None = None
 
 
 settings = Settings()

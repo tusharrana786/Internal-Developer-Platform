@@ -1,0 +1,85 @@
+name: Build, publish, and deploy service
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: deploy-kind
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.reference }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and push to GHCR
+        id: image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker build --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" --tag "$IMAGE" .
+          docker push "$IMAGE"
+          echo "reference=$IMAGE" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: publish
+    runs-on: [self-hosted, Windows, kind-local]
+    permissions:
+      contents: read
+      packages: read
+    env:
+      KIND_CLUSTER: __KIND_CLUSTER__
+      KUBE_CONTEXT: __KUBE_CONTEXT__
+      KUBE_NAMESPACE: __KUBE_NAMESPACE__
+      DEPLOYMENT_NAME: __DEPLOYMENT_NAME__
+      IMAGE: ${{ needs.publish.outputs.image }}
+    steps:
+      - name: Pull private image from GHCR
+        shell: powershell
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          $authDir = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $authDir | Out-Null
+          try {
+            $credential = '{0}:{1}' -f $env:GITHUB_ACTOR, $env:GHCR_TOKEN
+            $auth = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($credential))
+            @{auths = @{'ghcr.io' = @{auth = $auth}}} | ConvertTo-Json -Depth 4 -Compress |
+              Set-Content -LiteralPath (Join-Path $authDir 'config.json') -Encoding ASCII
+            docker --config $authDir pull $env:IMAGE
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -LiteralPath (Join-Path $authDir 'config.json') -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $authDir -ErrorAction SilentlyContinue
+          }
+
+      - name: Load image into kind and wait for rollout
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/git/ref/heads/main"
+          $branch = Invoke-RestMethod -Uri $uri -Headers @{Authorization = "Bearer $env:GH_TOKEN"}
+          if ($branch.object.sha -ne $env:GITHUB_SHA) {
+            Write-Output 'Skipping deployment because main has a newer revision.'
+            exit 0
+          }
+
+          kind load docker-image $env:IMAGE --name $env:KIND_CLUSTER
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $deployment = "deployment/$env:DEPLOYMENT_NAME"
+          $containerImage = '{0}={1}' -f $env:DEPLOYMENT_NAME, $env:IMAGE
+          kubectl --context $env:KUBE_CONTEXT -n $env:KUBE_NAMESPACE set image $deployment $containerImage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          kubectl --context $env:KUBE_CONTEXT -n $env:KUBE_NAMESPACE rollout status $deployment --timeout=120s
+          exit $LASTEXITCODE

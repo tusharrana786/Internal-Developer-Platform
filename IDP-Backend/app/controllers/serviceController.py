@@ -6,6 +6,7 @@ from app.core.config import settings
 from app.db.dependencies import get_db
 from app.schemas.service import CreateServiceRequest, GenerateServiceRequest, ScaleServiceRequest, ServiceName
 from app.services.generator import GENERATED_DIR, generate_fastapi_service
+from app.services.github import GitHubProvisioner, RepositoryError, RepositoryExistsError
 from app.services.kubernetes import DeploymentNotFoundError, WorkloadError
 from app.services.service import DuplicateServiceError, create_service, get_service_logs, list_services, scale_service
 
@@ -47,11 +48,17 @@ def create_service_endpoint(
     payload: CreateServiceRequest,
     db: Session = Depends(get_db),
 ):
+    token = settings.github_provisioning_token
+    if not settings.github_organization or not token or not token.get_secret_value():
+        raise HTTPException(status_code=503, detail="Configure GitHub organization and provisioning token on the backend.")
+    github = GitHubProvisioner(settings.github_organization, token.get_secret_value())
     try:
-        return create_service(db=db, payload=payload, cluster=settings.kind_cluster_name)
+        return create_service(db=db, payload=payload, cluster=settings.kind_cluster_name, github=github)
     except DuplicateServiceError as exc:
         raise HTTPException(status_code=409, detail="A service with that name already exists.") from exc
-    except WorkloadError as exc:
+    except RepositoryExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (WorkloadError, RepositoryError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
