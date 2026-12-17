@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, SecretStr, StringConstraints
+from pydantic import model_validator, AfterValidator, BaseModel, Field, SecretStr, StringConstraints
 
 
 WINDOWS_RESERVED_NAMES = {"con", "prn", "aux", "nul"} | {
@@ -21,12 +21,28 @@ ServiceName = Annotated[
 ]
 
 
-class CreateServiceRequest(BaseModel):
+class Autoscaling(BaseModel):
+    min_replicas: int = Field(default=2, strict=True, ge=1)
+    max_replicas: int = Field(default=10, strict=True, ge=1, le=2147483647)
+    target_cpu: int = Field(default=70, strict=True, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def check_range(self):
+        if self.min_replicas > self.max_replicas:
+            raise ValueError("Minimum replicas must not exceed maximum replicas")
+        return self
+
+
+class ScalingOptions(BaseModel):
+    autoscaling: Autoscaling | None = None
+
+
+class CreateServiceRequest(ScalingOptions):
     name: ServiceName
     runtime: Literal["fastapi"]
 
 
-class GenerateServiceRequest(BaseModel):
+class GenerateServiceRequest(ScalingOptions):
     name: ServiceName
     runtime: str | None = None
 

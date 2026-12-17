@@ -2,6 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import textwrap
 import zipfile
+import yaml
 
 from pydantic import TypeAdapter
 
@@ -89,7 +90,7 @@ def create_dockerfile(service_dir: Path):
 
     (service_dir / "Dockerfile").write_text(content)
 
-def create_deployment_yaml(service_dir: Path, service_name: str, image: str | None = None):
+def create_deployment_yaml(service_dir: Path, service_name: str, image: str | None = None, replicas: int = 1):
     image = image or f"{service_name}:latest"
     content = textwrap.dedent(f"""\
     apiVersion: apps/v1
@@ -99,7 +100,7 @@ def create_deployment_yaml(service_dir: Path, service_name: str, image: str | No
       name: "{service_name}"
 
     spec:
-      replicas: 1
+      replicas: {replicas}
 
       selector:
         matchLabels:
@@ -115,6 +116,9 @@ def create_deployment_yaml(service_dir: Path, service_name: str, image: str | No
           containers:
             - name: "{service_name}"
               image: "{image}"
+              resources:
+                requests: {{cpu: "200m", memory: "128Mi"}}
+                limits: {{cpu: "500m", memory: "256Mi"}}
               imagePullPolicy: IfNotPresent
               ports:
                 - containerPort: 8000
@@ -149,7 +153,21 @@ def create_service_yaml(service_dir: Path, service_name: str):
 
     (service_dir / "service.yaml").write_text(content)
 
-def generate_fastapi_service(service_name: str) -> Path:
+def hpa_manifest(name, options):
+    return {
+        "apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler",
+        "metadata": {"name": name, "labels": {"app.kubernetes.io/managed-by": "idp"}},
+        "spec": {
+            "scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": name},
+            "minReplicas": options.min_replicas, "maxReplicas": options.max_replicas,
+            "metrics": [{"type": "Resource", "resource": {
+                "name": "cpu", "target": {"type": "Utilization", "averageUtilization": options.target_cpu},
+            }}],
+        },
+    }
+
+
+def generate_fastapi_service(service_name: str, autoscaling=None) -> Path:
     service_name = service_name_adapter.validate_python(service_name)
     service_dir = GENERATED_DIR / service_name
     zip_path = GENERATED_DIR / f"{service_name}.zip"
@@ -164,8 +182,11 @@ def generate_fastapi_service(service_name: str) -> Path:
         create_main_py(staging_dir, service_name)
         create_requirements(staging_dir)
         create_dockerfile(staging_dir)
-        create_deployment_yaml(staging_dir, service_name)
+        create_deployment_yaml(staging_dir, service_name, replicas=autoscaling.min_replicas if autoscaling else 1)
         create_service_yaml(staging_dir, service_name)
+
+        if autoscaling:
+            (staging_dir / "hpa.yaml").write_text(yaml.safe_dump(hpa_manifest(service_name, autoscaling)))
 
         staged_zip = staging_dir.parent / zip_path.name
         files = sorted(staging_dir.iterdir())
@@ -176,6 +197,8 @@ def generate_fastapi_service(service_name: str) -> Path:
         service_dir.mkdir(exist_ok=True)
         for file in files:
             file.replace(service_dir / file.name)
+        if not autoscaling:
+            (service_dir / "hpa.yaml").unlink(missing_ok=True)
         staged_zip.replace(zip_path)
 
     return zip_path

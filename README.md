@@ -255,3 +255,20 @@ $base = "http://auth-service-demo.myplatform.local"
 3. **Define artifact retention.** Return a download URL without exposing the server's absolute path and decide how generated files are retained and ignored by Git. One generated sample file is currently tracked.
 
 See [Service Generation API](service-generation-api.md) for the ZIP endpoints and [agent.md](agent.md) for contributor handoff notes.
+
+## Stage 13 - CPU autoscaling
+
+For a fresh local kind cluster, install Metrics Server once. The second command bypasses kubelet certificate validation for local kind only. Use trusted kubelet certificates in production.
+
+```powershell
+kubectl --context kind-idp-cluster apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.0/components.yaml
+if ($LASTEXITCODE -eq 0) {kubectl --context kind-idp-cluster -n kube-system patch deployment metrics-server --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/args/-\",\"value\":\"--kubelet-insecure-tls\"}]'}
+kubectl --context kind-idp-cluster -n kube-system rollout status deployment/metrics-server
+kubectl --context kind-idp-cluster top nodes
+```
+
+Select **Enable Autoscaling** when creating a service or downloading its ZIP. For an existing service, select the checkbox on its card and save. The default range is 2 to 10 replicas with a 70% average CPU target. New containers request 200m CPU and 128Mi memory, with limits of 500m and 256Mi. The target corresponds to 140m CPU per replica. Older services without a CPU request get 200m on enable, triggering a rollout. Enabling on a stopped service starts it at the minimum.
+
+The create and generate endpoints accept an optional field like `"autoscaling":{"min_replicas":2,"max_replicas":10,"target_cpu":70}`. The ZIP includes hpa.yaml when enabled. Use GET and PUT at `/services/{service_id}/autoscaling` to read and change the same settings. PUT `{"autoscaling":null}` to remove the platform HPA and keep the current count until you scale manually. The backend needs list, create, update and delete access to horizontalpodautoscalers and read/patch access to deployments.
+
+Watch with `kubectl --context kind-idp-cluster -n <namespace> get hpa -w`. Initial metrics may be unknown. Generate sustained traffic through the service ingress, then stop and allow several minutes for scale-down. Check `kubectl top pods -n <namespace>` if CPU stays below target. CI only updates the image. Avoid reapplying the initial replica count over a running HPA.

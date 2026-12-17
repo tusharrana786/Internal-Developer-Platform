@@ -104,6 +104,10 @@ def provision_workload(api_client, archive: Path, name: str, cluster: str, names
                 _request_timeout=WRITE_TIMEOUT,
             )
             apps.create_namespaced_deployment(namespace, deployment, _request_timeout=WRITE_TIMEOUT)
+            if f"{name}/hpa.yaml" in scaffold.namelist():
+                client.AutoscalingV2Api(api_client).create_namespaced_horizontal_pod_autoscaler(
+                    namespace, yaml.safe_load(scaffold.read(f"{name}/hpa.yaml")), _request_timeout=WRITE_TIMEOUT,
+                )
             core.create_namespaced_service(namespace, service, _request_timeout=WRITE_TIMEOUT)
             client.NetworkingV1Api(api_client).create_namespaced_ingress(
                 namespace,
@@ -157,6 +161,8 @@ def workload_url(context: str, namespace: str, name: str) -> str | None:
 def scale_deployment(context: str, namespace: str, name: str, replicas: int) -> int:
     try:
         with config.new_client_from_config(context=context, persist_config=False) as api_client:
+            if find_hpa(client.AutoscalingV2Api(api_client), namespace, name):
+                raise ScalingConflict("Disable autoscaling before setting replicas.")
             scale = client.AppsV1Api(api_client).patch_namespaced_deployment_scale(
                 name, namespace, [{"op": "add", "path": "/spec/replicas", "value": replicas}],
                 _request_timeout=WRITE_TIMEOUT,
@@ -346,3 +352,64 @@ def cleanup(*argv: str) -> None:
         run_command(*argv)
     except WorkloadError:
         logger.warning("Cleanup failed: %s", " ".join(argv))
+
+
+class ScalingConflict(WorkloadError):
+    pass
+
+
+def find_hpa(api, namespace, name):
+    items = api.list_namespaced_horizontal_pod_autoscaler(namespace, _request_timeout=READ_TIMEOUT).items
+    for item in items:
+        target = item.spec.scale_target_ref
+        if target.kind == "Deployment" and target.name == name:
+            if item.metadata.name != name or (item.metadata.labels or {}).get("app.kubernetes.io/managed-by") != "idp":
+                raise ScalingConflict("An external autoscaler controls this Deployment.")
+            return item
+
+
+def configure_scaling(context, namespace, name, payload=None):
+    from app.services.generator import hpa_manifest
+
+    try:
+        with config.new_client_from_config(context=context, persist_config=False) as connection:
+            api = client.AutoscalingV2Api(connection)
+            current = find_hpa(api, namespace, name)
+            if payload is None:
+                if not current:
+                    return {"autoscaling": None}
+                spec = current.spec
+                return {"autoscaling": {
+                    "min_replicas": spec.min_replicas, "max_replicas": spec.max_replicas,
+                    "target_cpu": spec.metrics[0].resource.target.average_utilization,
+                }}
+            options = payload.autoscaling
+            if options is None:
+                if current:
+                    api.delete_namespaced_horizontal_pod_autoscaler(name, namespace, _request_timeout=WRITE_TIMEOUT)
+            else:
+                apps = client.AppsV1Api(connection)
+                deployment = apps.read_namespaced_deployment(name, namespace, _request_timeout=READ_TIMEOUT)
+                container = deployment.spec.template.spec.containers[0]
+                changes = []
+                if not container.resources or not (container.resources.requests or {}).get("cpu"):
+                    changes.append({"name": container.name, "resources": {"requests": {"cpu": "200m"}}})
+                patch = {}
+                if changes:
+                    patch["template"] = {"spec": {"containers": changes}}
+                if deployment.spec.replicas == 0:
+                    patch["replicas"] = options.min_replicas
+                if patch:
+                    apps.patch_namespaced_deployment(
+                        name, namespace, {"spec": patch},
+                        _content_type="application/strategic-merge-patch+json", _request_timeout=WRITE_TIMEOUT,
+                    )
+                body = hpa_manifest(name, options)
+                if current:
+                    body["metadata"]["resourceVersion"] = current.metadata.resource_version
+                    api.replace_namespaced_horizontal_pod_autoscaler(name, namespace, body, _request_timeout=WRITE_TIMEOUT)
+                else:
+                    api.create_namespaced_horizontal_pod_autoscaler(namespace, body, _request_timeout=WRITE_TIMEOUT)
+            return payload
+    except KUBERNETES_ERRORS as exc:
+        raise WorkloadError("Could not read or update autoscaling in Kubernetes.") from exc

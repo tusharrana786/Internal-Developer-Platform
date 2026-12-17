@@ -67,12 +67,12 @@ export const getServiceLogs = async (serviceId: number, signal: AbortSignal) => 
   return data;
 };
 
-export const createService = async (payload: { name: string; runtime: string }) => {
+export const createService = async (payload: { name: string; runtime: string; autoscaling?: Scaling | null }) => {
   const { data } = await axiosInstance.post<CreatedService>("/services", payload);
   return data;
 };
 
-export const generateService = async (payload: { name: string; runtime: string }) => {
+export const generateService = async (payload: { name: string; runtime: string; autoscaling?: Scaling | null }) => {
   const { data } = await axiosInstance.post("/services/generate", payload);
   return data;
 };
@@ -93,3 +93,12 @@ export const downloadServiceZip = async (serviceName: string) => {
   document.body.removeChild(link);
   window.URL.revokeObjectURL(url);
 };
+
+export type Scaling = { min_replicas: number; max_replicas: number; target_cpu: number };
+export async function scalingSettings(id: number, autoscaling?: Scaling | null) {
+  const url = "/services/" + id + "/autoscaling";
+  const response = autoscaling === undefined
+    ? await axiosInstance.get(url)
+    : await axiosInstance.put(url, { autoscaling });
+  return response.data.autoscaling as Scaling | null;
+}

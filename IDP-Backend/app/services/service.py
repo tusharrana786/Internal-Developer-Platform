@@ -36,7 +36,7 @@ def create_service(
         raise
 
     try:
-        archive = generate_fastapi_service(service.name)
+        archive = generate_fastapi_service(service.name, payload.autoscaling)
         with (
             deploy_service(service.name, archive, cluster) as workload,
             (github.provision(service.name, archive, cluster, workload) if github else nullcontext()) as repository_url,

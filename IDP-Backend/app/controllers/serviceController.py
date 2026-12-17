@@ -4,11 +4,11 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.dependencies import get_db
-from app.schemas.service import CreateServiceRequest, GenerateServiceRequest, ScaleServiceRequest, ServiceName
+from app.schemas.service import ScalingOptions, CreateServiceRequest, GenerateServiceRequest, ScaleServiceRequest, ServiceName
 from app.services.generator import GENERATED_DIR, generate_fastapi_service
 from app.services.github import GitHubProvisioner, RepositoryError, RepositoryExistsError
-from app.services.kubernetes import DeploymentNotFoundError, WorkloadError
-from app.services.service import DuplicateServiceError, create_service, get_service_logs, list_services, scale_service
+from app.services.kubernetes import ScalingConflict, configure_scaling, DeploymentNotFoundError, WorkloadError
+from app.services.service import get_workload_reference, DuplicateServiceError, create_service, get_service_logs, list_services, scale_service
 
 router = APIRouter()
 
@@ -34,6 +34,8 @@ def service_logs_endpoint(service_id: int, response: Response, db: Session = Dep
 def scale_service_endpoint(service_id: int, payload: ScaleServiceRequest, db: Session = Depends(get_db)):
     try:
         replicas = scale_service(db, service_id, payload.replicas)
+    except ScalingConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except DeploymentNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except WorkloadError as exc:
@@ -66,7 +68,7 @@ def create_service_endpoint(
 def generate_service_endpoint(
     payload: GenerateServiceRequest,
 ):
-    zip_path = generate_fastapi_service(payload.name)
+    zip_path = generate_fastapi_service(payload.name, payload.autoscaling)
     return {
         "service_name": payload.name,
         "download_url": f"/services/download/{payload.name}",
@@ -84,3 +86,25 @@ def download_service_zip(service_name: ServiceName):
         filename=f"{service_name}.zip",
         media_type="application/zip",
     )
+
+
+def scaling_response(db, service_id, payload=None):
+    reference = get_workload_reference(db, service_id)
+    if not reference:
+        raise HTTPException(status_code=404, detail="No Kubernetes workload found for this service.")
+    try:
+        return configure_scaling(*reference, payload)
+    except ScalingConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except WorkloadError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/services/{service_id}/autoscaling")
+def read_scaling(service_id: int, db: Session = Depends(get_db)):
+    return scaling_response(db, service_id)
+
+
+@router.put("/services/{service_id}/autoscaling")
+def update_scaling(service_id: int, payload: ScalingOptions, db: Session = Depends(get_db)):
+    return scaling_response(db, service_id, payload)

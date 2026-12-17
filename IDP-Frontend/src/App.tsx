@@ -4,7 +4,23 @@ import { isAxiosError } from "axios";
 import { useCreateService } from "./hooks/useCreateService";
 import { EnvironmentVariables } from "./EnvironmentVariables";
 import { downloadServiceZip, generateService, getServiceLogs, listServices, scaleService, type TrackedService } from "./api/services";
+import { scalingSettings, type Scaling } from "./api/services";
 import "./App.css";
+
+function ScalingFields({ value, change }: { value: Scaling | null; change: (next: Scaling | null) => void }) {
+  return <div className="autoscaling">
+    <label><input type="checkbox" checked={!!value} onChange={e => change(e.target.checked
+      ? { min_replicas: 2, max_replicas: 10, target_cpu: 70 } : null)} /> Enable Autoscaling</label>
+    {value && <div className="scale-actions">
+      {(["min_replicas", "max_replicas", "target_cpu"] as const).map((key, index) =>
+        <label key={key}>{["Minimum replicas", "Maximum replicas", "Target CPU (%)"][index]}
+          <input type="number" required min={key === "max_replicas" ? value.min_replicas : 1}
+            max={key === "target_cpu" ? 100 : 2147483647} value={value[key] || ""}
+            onChange={e => change({ ...value, [key]: Number(e.target.value) })} />
+        </label>)}
+    </div>}
+  </div>;
+}
 
 const statuses = ["Running", "Pending", "CrashLoopBackOff", "Unknown"] as const;
 type Status = TrackedService["status"];
@@ -18,6 +34,21 @@ const getHash = () => window.location.hash;
 
 function ServiceScale({ service }: { service: TrackedService }) {
   const [draft, setDraft] = useState<string | null>(null);
+  const settings = useQuery({
+    queryKey: ["autoscaling", service.id],
+    queryFn: () => scalingSettings(service.id),
+    refetchInterval: 15000,
+  });
+  const [edit, setEdit] = useState<Scaling | null | undefined>();
+  const save = useMutation({
+    mutationFn: (next: Scaling | null) => scalingSettings(service.id, next),
+    onSuccess: data => {
+      queryClient.setQueryData(["autoscaling", service.id], data);
+      setEdit(undefined);
+      setDraft(null);
+      scale.reset();
+    },
+  });
   const inputId = useId();
   const queryClient = useQueryClient();
   const scale = useMutation({
@@ -34,14 +65,23 @@ function ServiceScale({ service }: { service: TrackedService }) {
   const replicas = Number(value);
 
   return (
-    <form className="service-scale" onSubmit={(event) => {
+    <div className="service-scale">
+      <p>{service.available_replicas} available / {service.desired_replicas} desired</p>
+      {settings.isError ? <p role="alert">{isAxiosError(settings.error) && settings.error.response?.data.detail || "Cannot read autoscaling settings."}</p>
+        : settings.isPending ? <p>Checking autoscaling...</p> : <>
+        <form onSubmit={e => { e.preventDefault(); if (edit !== undefined) save.mutate(edit); }}>
+          <ScalingFields value={edit === undefined ? settings.data : edit} change={setEdit} />
+          {edit !== undefined && <button className="button secondary compact" disabled={save.isPending}>
+            {edit ? "Save autoscaling" : "Disable autoscaling"}
+          </button>}
+          {save.isError && <p role="alert">Could not save autoscaling settings.</p>}
+        </form>
+        {!settings.data && !edit && <form onSubmit={(event) => {
       event.preventDefault();
       if (!value || scale.isPending || !Number.isInteger(replicas) || replicas < 0 || replicas > 2147483647) return;
       scale.mutate(replicas);
     }}>
-      {service.desired_replicas !== null && (
-        <p>{service.available_replicas} available / {service.desired_replicas} desired</p>
-      )}
+
       <div className="scale-actions">
         <label htmlFor={inputId}>Replicas</label>
         <input id={inputId} type="number" min={0} max={2147483647} step={1} required
@@ -57,7 +97,9 @@ function ServiceScale({ service }: { service: TrackedService }) {
         <p className="notice error" role="alert">{typeof detail === "string" ? detail : "Could not scale the service."}</p>
       )}
       {scale.isSuccess && <p className="notice success" role="status">Desired replicas set to {scale.data.replicas}.</p>}
-    </form>
+    </form>}
+      </>}
+    </div>
   );
 }
 
@@ -173,6 +215,7 @@ function App() {
   const showEnvironment = useSyncExternalStore(subscribeToHash, getHash) === environmentHash;
   const [serviceName, setServiceName] = useState("");
   const [filter, setFilter] = useState<Status | "all">("all");
+  const [autoscaling, setAutoscaling] = useState<Scaling | null>(null);
   const createService = useCreateService();
   const queryClient = useQueryClient();
   const services = useQuery({
@@ -247,10 +290,11 @@ function App() {
             event.preventDefault();
             if (!name || createService.isPending) return;
             createService.mutate(
-              { name, runtime: "fastapi" },
+              { name, autoscaling, runtime: "fastapi" },
               { onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["services"] }) },
             );
           }}>
+            <ScalingFields value={autoscaling} change={setAutoscaling} />
             <label htmlFor="service-name">Service name</label>
             <div className="form-actions">
               <input
@@ -269,7 +313,7 @@ function App() {
                 className="button secondary"
                 type="button"
                 disabled={generateServiceZip.isPending || !name}
-                onClick={() => generateServiceZip.mutate({ name, runtime: "python" })}
+                onClick={e => e.currentTarget.form?.reportValidity() && generateServiceZip.mutate({ name, autoscaling, runtime: "python" })}
               >
                 {generateServiceZip.isPending ? "Preparing ZIP…" : "Download ZIP"}
               </button>

@@ -32,10 +32,39 @@ class CreateServiceTests(TestCase):
         self.load_client = self.enterContext(patch("kubernetes.config.new_client_from_config"))
         self.apps = self.enterContext(patch("kubernetes.client.AppsV1Api")).return_value
         self.core = self.enterContext(patch("kubernetes.client.CoreV1Api")).return_value
+        self.hpa = self.enterContext(patch("kubernetes.client.AutoscalingV2Api")).return_value
         self.networking = self.enterContext(patch("kubernetes.client.NetworkingV1Api")).return_value
         self.networking.read_namespaced_ingress.side_effect = ApiException(status=404)
         self.core.list_namespaced_pod.return_value = client.V1PodList(items=[])
         self.payload = CreateServiceRequest(name="auth-service", runtime="fastapi")
+
+    def test_autoscaling_provision_and_manual_guard(self):
+        from app.services.kubernetes import ScalingConflict
+        from unittest.mock import MagicMock
+
+        payload = CreateServiceRequest(name="demo", runtime="fastapi", autoscaling={})
+        result = create_service(self.db, payload, "dev")
+        deployment = self.apps.create_namespaced_deployment.call_args.args[1]
+        self.assertEqual(deployment["spec"]["replicas"], 2)
+        container = deployment["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(container["resources"]["requests"]["cpu"], "200m")
+        namespace, body = self.hpa.create_namespaced_horizontal_pod_autoscaler.call_args.args
+        self.assertEqual(namespace, result["namespace"])
+        self.assertEqual(body["spec"]["scaleTargetRef"]["name"], "demo")
+        self.assertEqual(body["spec"]["metrics"][0]["resource"]["target"]["averageUtilization"], 70)
+        item = MagicMock()
+        item.spec.scale_target_ref.kind = "Deployment"
+        item.spec.scale_target_ref.name = item.metadata.name = "demo"
+        item.metadata.labels = body["metadata"]["labels"]
+        self.hpa.list_namespaced_horizontal_pod_autoscaler.return_value.items = [item]
+        with self.assertRaises(ScalingConflict):
+            scale_service(self.db, result["id"], 5)
+        self.apps.patch_namespaced_deployment_scale.assert_not_called()
+
+    def test_invalid_autoscaling(self):
+        for options in ({"min_replicas": 0}, {"min_replicas": 12}, {"target_cpu": 101}, {"max_replicas": True}):
+            with self.assertRaises(ValueError):
+                CreateServiceRequest(name="demo", runtime="fastapi", autoscaling=options)
 
     def command_response(self, argv, **options):
         if argv[:2] == ("docker", "build"):
