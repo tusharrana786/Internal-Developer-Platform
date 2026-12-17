@@ -1,0 +1,7 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: idp-monitoring
+resources: [stack.yaml]
+configMapGenerator:
+  - name: monitoring-config
+    files: [prometheus.yml, datasource.yaml, provider.yaml, services.json]

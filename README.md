@@ -19,8 +19,9 @@ The platform runs locally and uses GitHub for service repositories, CI, and cont
 | 9 · Secrets | **Environment Variables** saves credentials in a Kubernetes Secret and rolls out the service with the updated environment. | |
 | 10 · Domains | **Create Service** provisions `http://<name>.myplatform.local` through a Kubernetes Ingress. The catalog links to the service's health endpoint. | |
 | 11 · CI/CD | **Create Service** seeds a private GitHub repository. Pushes to `main` build and publish an image to GHCR, then deploy it to kind through a shared Windows runner. | |
+| 12 · Monitoring | [Prometheus and Grafana](#stage-12-monitoring) track generated FastAPI services in kind. | |
 
-The standalone ZIP action accepts any valid scaffold name and always produces FastAPI. The create action requires `runtime: "fastapi"`. Monitoring is future work.
+The standalone ZIP action accepts any valid scaffold name and always produces FastAPI. The create action requires `runtime: "fastapi"`.
 
 For `auth-service`, the ZIP contains these files under `auth-service/`:
 
@@ -214,6 +215,38 @@ Run `kubectl --context <context> -n <namespace> get deployments,replicasets,pods
 | Deployment | Declares the image, Pod template, and desired replica count of one. It manages rollouts through ReplicaSets. |
 | ReplicaSet | Creates and replaces Pods to maintain the desired replica count. Kubernetes creates it from the Deployment. |
 | Service | Gives the workload a stable cluster-internal address and routes traffic to ready Pods with the matching `app` label. |
+
+## Stage 12 monitoring
+
+From the repository root, set the context to your local kind cluster. Apply once per cluster and again after monitoring configuration changes. The Prometheus service account needs cluster-wide Pod list/watch access.
+
+```powershell
+$context = "kind-idp-cluster"
+kubectl --context $context apply -k monitoring
+kubectl --context $context -n idp-monitoring rollout status deployment/monitoring
+kubectl --context $context -n idp-monitoring port-forward deployment/monitoring 3000:3000 9090:9090
+```
+
+Keep the forward running. Open [Grafana](http://127.0.0.1:3000/d/idp-services/idp-services) or use **Grafana dashboard** on a catalog entry. Both tools listen on Pod loopback. Keep the forward local because viewing requires no login. History is temporary, retained for up to 24 hours and lost on container replacement.
+
+Prometheus discovers running Pods in platform namespaces by label and scrapes each replica's metrics port every 15 seconds. The Service and Ingress expose only the application. Newly created services include instrumentation. For older services, merge the generated counter middleware, lifespan and prometheus-client dependency into the service repository, deploy the new image, then add the Pod template label `idp-monitoring: enabled` and named container port `metrics` (9100) to the live Deployment. The CI workflow updates only the image.
+
+### Try an observability exercise
+
+1. Check [Prometheus targets](http://127.0.0.1:9090/targets) for an **UP** replica. Wait for two scrapes before generating traffic.
+2. Replace the hostname below with a running service. Send a successful request and a deliberate 404 every second.
+
+```powershell
+$base = "http://auth-service-demo.myplatform.local"
+1..45 | ForEach-Object {
+    curl.exe -sS -o NUL "$base/health"
+    curl.exe -sS -o NUL "$base/missing"
+    Start-Sleep -Seconds 1
+}
+```
+
+3. Select the service in Grafana. Requests include errors and exclude Kubernetes health probes. Expect roughly half the traffic to appear as 4xx. A 5xx indicates a server failure. Rates average recent counter changes, so short bursts look smaller. A missing series differs from zero traffic. Check targets and reachable replicas first.
+4. Scale the service to two replicas. Watch total resident memory and reachable replicas rise. CPU shows process time consumed per second in cores (0.5 means half a core). These panels sum Python process metrics across replicas and exclude node overhead. Run one Uvicorn worker per Pod.
 
 ## Backlog
 

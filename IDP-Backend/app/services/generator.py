@@ -14,9 +14,44 @@ service_name_adapter = TypeAdapter(ServiceName)
 
 def create_main_py(service_dir: Path, service_name: str):
     content = textwrap.dedent(f"""\
-    from fastapi import FastAPI
+    from contextlib import asynccontextmanager
 
-    app = FastAPI(title="{service_name}")
+    from fastapi import FastAPI
+    from prometheus_client import Counter, start_http_server
+
+    requests = Counter("idp_requests", "HTTP requests excluding Kubernetes probes")
+    errors = Counter("idp_errors", "HTTP errors by status class", ["code"])
+    errors.labels("4xx")
+    errors.labels("5xx")
+
+
+    @asynccontextmanager
+    async def lifespan(app):
+        server, thread = start_http_server(9100)
+        try:
+            yield
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+
+    app = FastAPI(title="{service_name}", lifespan=lifespan)
+
+
+    @app.middleware("http")
+    async def observe(request, call_next):
+        if request.url.path == "/health" and request.headers.get("user-agent", "").startswith("kube-probe/"):
+            return await call_next(request)
+        requests.inc()
+        try:
+            response = await call_next(request)
+        except Exception:
+            errors.labels("5xx").inc()
+            raise
+        if 400 <= response.status_code < 600:
+            errors.labels(f"{{response.status_code // 100}}xx").inc()
+        return response
 
 
     @app.get("/health")
@@ -30,6 +65,7 @@ def create_requirements(service_dir: Path):
     content = textwrap.dedent("""\
     fastapi
     uvicorn[standard]
+    prometheus-client>=0.21,<1
     """)
 
     (service_dir / "requirements.txt").write_text(content)
@@ -73,6 +109,7 @@ def create_deployment_yaml(service_dir: Path, service_name: str, image: str | No
         metadata:
           labels:
             app: "{service_name}"
+            idp-monitoring: enabled
 
         spec:
           containers:
@@ -81,6 +118,8 @@ def create_deployment_yaml(service_dir: Path, service_name: str, image: str | No
               imagePullPolicy: IfNotPresent
               ports:
                 - containerPort: 8000
+                - name: metrics
+                  containerPort: 9100
               readinessProbe:
                 httpGet:
                   path: /health

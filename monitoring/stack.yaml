@@ -1,0 +1,70 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: idp-monitoring
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: idp-prometheus
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: idp-prometheus
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: idp-prometheus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: idp-prometheus
+subjects:
+  - kind: ServiceAccount
+    name: idp-prometheus
+    namespace: idp-monitoring
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: monitoring
+spec:
+  selector:
+    matchLabels: {app: monitoring}
+  template:
+    metadata:
+      labels: {app: monitoring}
+    spec:
+      serviceAccountName: idp-prometheus
+      volumes:
+        - name: config
+          configMap:
+            name: monitoring-config
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.5.0
+          args:
+            - --config.file=/config/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=24h
+            - --web.listen-address=127.0.0.1:9090
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+        - name: grafana
+          image: grafana/grafana:12.1.1
+          env:
+            - {name: GF_SERVER_HTTP_ADDR, value: "127.0.0.1"}
+            - {name: GF_AUTH_ANONYMOUS_ENABLED, value: "true"}
+            - {name: GF_AUTH_ANONYMOUS_ORG_ROLE, value: Viewer}
+            - {name: GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION, value: "true"}
+            - {name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH, value: /dashboards/services.json}
+          volumeMounts:
+            - {name: config, mountPath: /etc/grafana/provisioning/datasources/idp.yaml, subPath: datasource.yaml}
+            - {name: config, mountPath: /etc/grafana/provisioning/dashboards/idp.yaml, subPath: provider.yaml}
+            - {name: config, mountPath: /dashboards/services.json, subPath: services.json}

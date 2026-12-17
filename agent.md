@@ -21,4 +21,4 @@ Read [README.md](README.md) for the project goal, local setup, smoke checks, and
 - Keep database credentials in local configuration. Use a disposable PostgreSQL database for checks because startup creates the table and the create endpoint commits writes.
 - For smoke checks use a fresh service name and confirm that both the folder and ZIP are under `IDP-Backend/generated/`. `IDP-Backend/generated/auth-service/main.py` is a tracked sample. The generator is the source for new scaffold output.
 - Verify changes through the relevant route and UI action. For generator changes, inspect the ZIP member names, confirm the Deployment and Service agree on labels and ports, and exercise missing-download and repeat-generation behavior.
-- Keep monitoring for its implementation stage.
+- Stage 12 uses `monitoring/` for Prometheus discovery and Grafana provisioning. Keep generated metrics and Pod labels aligned with those files.

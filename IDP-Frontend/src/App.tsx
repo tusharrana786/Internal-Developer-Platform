@@ -144,6 +144,9 @@ function ServiceRow({ service }: { service: TrackedService }) {
       </div>
       {service.url && <a href={`${service.url}/health`}>{new URL(service.url).hostname}/health</a>}
       {service.repository_url && <p><a href={service.repository_url}>GitHub repository</a></p>}
+      {service.namespace && (
+        <p><a href={`http://127.0.0.1:3000/d/idp-services/idp-services?var-service=${encodeURIComponent(service.name)}`} target="_blank" rel="noreferrer">Grafana dashboard ↗</a></p>
+      )}
       {command && <ServiceScale service={service} />}
       {command && <ServiceLogs service={service} />}
       {service.status === "Running" && command && (

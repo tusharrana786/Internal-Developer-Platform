@@ -72,7 +72,10 @@ class CreateServiceTests(TestCase):
         self.assertEqual(container["image"], image)
         self.assertEqual(container["readinessProbe"]["httpGet"]["path"], "/health")
         self.assertEqual(deployment["spec"]["selector"]["matchLabels"], {"app": name})
-        self.assertEqual(service["spec"]["selector"], pod_template["metadata"]["labels"])
+        self.assertEqual(service["spec"]["selector"], {"app": name})
+        self.assertEqual(pod_template["metadata"]["labels"], {"app": name, "idp-monitoring": "enabled"})
+        self.assertIn({"name": "metrics", "containerPort": 9100}, container["ports"])
+        self.assertEqual(len(service["spec"]["ports"]), 1)
         self.assertEqual(service["spec"]["ports"][0]["targetPort"], container["ports"][0]["containerPort"])
         ingress_namespace, ingress = self.networking.create_namespaced_ingress.call_args.args
         rule, = ingress["spec"]["rules"]
