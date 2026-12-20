@@ -52,13 +52,6 @@ try {
 
 The [runner](IDP-Backend/release_demo.py) builds the generated Dockerfile, starts one [Compose service](IDP-Backend/compose.demo.yaml) and prints a JSON report on success. It removes the disposable project and local image on exit. The first build requires access to the base image and package index. Generated dependency ranges and the base image tag can change between builds.
 
-### What to show in a two-minute recording
-
-1. **0:00–0:30** Show the architecture and the generator. Point out the readiness probe on port 8000 and the separate metrics listener on 9100.
-2. **0:30–1:00** Show the test summary and run the demo with a warm Docker cache. Explain that eight clients check the status and body of 500 health responses.
-3. **1:00–1:30** Show the counter check. A deliberate request to /missing accounts for the extra request and the single 404. A probe with a Kubernetes user agent should leave the counters unchanged.
-4. **1:30–2:00** Show the crash message and JSON. The runner sends SIGKILL to Uvicorn, observes one Docker restart, resolves the published port again, checks readiness and fresh counters, then sends a normal request.
-
 ## Recorded run
 
 Windows host · Python 3.14.10 · Docker Engine 29.9.3 · Compose 5.7.1 · 2026-12-20 21:43 UTC
@@ -76,7 +69,3 @@ Windows host · Python 3.14.10 · Docker Engine 29.9.3 · Compose 5.7.1 · 2026-
 Each worker opens a fresh HTTP connection per request. Percentiles use nearest rank. Throughput includes worker startup and completion. The intentional 404 and crash happen after the timed load. Recovery timing includes Docker CLI overhead and polling. Counters reset with the process, so historical trends require external scraping.
 
 This single local run measures the generated health endpoint. It establishes neither sustained capacity nor availability during a crash. The release check fails on incorrect responses, counter mismatches or failed recovery. Timing values are observations without pass thresholds.
-
-## Before a live platform demonstration
-
-Use the [team setup and isolation checks](README.md#stage-14---multi-tenant-platform) to verify two identities, quota and network enforcement. Create a disposable service, inspect its logs and confirm a push changes the deployed image. Capture [Grafana metrics](README.md#stage-12-monitoring) and [CPU autoscaling](README.md#stage-13---cpu-autoscaling) separately. These live integration checks remain unverified in this run.
