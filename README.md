@@ -1,5 +1,7 @@
 # Internal Developer Platform
 
+**[Stage 14.5 · Portfolio walkthrough and release evidence](SHOWCASE.md)** covers the architecture through Stage 14, a reproducible crash and load demo, and the limits of the measurements.
+
 **Stage 14 changes setup.** Follow [team onboarding](#stage-14---multi-tenant-platform) before using the dashboard. Older unauthenticated API examples require a bearer token and team header. Shared ingress examples apply only to legacy workloads.
 
 The goal is a self-service **Create Service** workflow that creates a Git repository, scaffolds a FastAPI app, provisions a Kubernetes Deployment and ingress, configures monitoring, and deploys the service automatically.
@@ -22,6 +24,9 @@ The platform runs locally and uses GitHub for service repositories, CI, and cont
 | 10 · Domains | **Create Service** provisions `http://<name>.myplatform.local` through a Kubernetes Ingress. The catalog links to the service's health endpoint. | |
 | 11 · CI/CD | **Create Service** seeds a private GitHub repository. Pushes to `main` build and publish an image to GHCR, then deploy it to kind through a shared Windows runner. | |
 | 12 · Monitoring | [Prometheus and Grafana](#stage-12-monitoring) track generated FastAPI services in kind. | |
+| 13 · Autoscaling | CPU targets drive Kubernetes Horizontal Pod Autoscalers. | |
+| 14 · Multi-tenancy | Team namespaces, roles, quotas and network policies isolate workloads. | Validate isolation in each target cluster. |
+| 14.5 · Testing and release | [Exercise a generated service](SHOWCASE.md) under load and force a process crash. | Live cluster and delivery checks remain separate. |
 
 The standalone ZIP action accepts any valid scaffold name and always produces FastAPI. The create action requires `runtime: "fastapi"`.
 

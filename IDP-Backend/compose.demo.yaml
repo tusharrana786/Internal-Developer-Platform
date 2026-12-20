@@ -1,0 +1,9 @@
+services:
+  sample:
+    build: ${SAMPLE_DIR:?Run release_demo.py}
+    init: true
+    restart: "on-failure:3"
+    command: ["sh", "-c", "echo $$$$ > /tmp/server.pid && exec uvicorn main:app --host 0.0.0.0 --port 8000 --no-access-log"]
+    ports:
+      - "127.0.0.1::8000"
+      - "127.0.0.1::9100"
