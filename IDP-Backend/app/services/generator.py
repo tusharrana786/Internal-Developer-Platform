@@ -167,16 +167,17 @@ def hpa_manifest(name, options):
     }
 
 
-def generate_fastapi_service(service_name: str, autoscaling=None) -> Path:
+def generate_fastapi_service(service_name: str, autoscaling=None, *, directory=None) -> Path:
+    output = directory or GENERATED_DIR
     service_name = service_name_adapter.validate_python(service_name)
-    service_dir = GENERATED_DIR / service_name
-    zip_path = GENERATED_DIR / f"{service_name}.zip"
+    service_dir = output / service_name
+    zip_path = output / f"{service_name}.zip"
 
-    GENERATED_DIR.mkdir(parents=True, exist_ok=True)
-    if service_dir.resolve() != GENERATED_DIR.resolve() / service_name or service_dir.is_symlink():
+    output.mkdir(parents=True, exist_ok=True)
+    if service_dir.resolve() != output.resolve() / service_name or service_dir.is_symlink():
         raise ValueError("Generated service directory must be inside the output directory")
 
-    with TemporaryDirectory(dir=GENERATED_DIR) as temporary_directory:
+    with TemporaryDirectory(dir=output) as temporary_directory:
         staging_dir = Path(temporary_directory) / service_name
         staging_dir.mkdir()
         create_main_py(staging_dir, service_name)

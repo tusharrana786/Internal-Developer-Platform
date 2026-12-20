@@ -151,7 +151,7 @@ function ServiceLogs({ service }: { service: TrackedService }) {
   );
 }
 
-function ServiceRow({ service }: { service: TrackedService }) {
+function ServiceRow({ service, viewer, legacy }: { service: TrackedService; viewer: boolean; legacy: boolean }) {
   const [copyFeedback, setCopyFeedback] = useState("");
   const command = service.context && service.namespace
     ? `kubectl --context=${service.context} -n ${service.namespace} port-forward service/${service.service_name} 8080:8000`
@@ -186,12 +186,12 @@ function ServiceRow({ service }: { service: TrackedService }) {
       </div>
       {service.url && <a href={`${service.url}/health`}>{new URL(service.url).hostname}/health</a>}
       {service.repository_url && <p><a href={service.repository_url}>GitHub repository</a></p>}
-      {service.namespace && (
+      {legacy && service.namespace && (
         <p><a href={`http://127.0.0.1:3000/d/idp-services/idp-services?var-service=${encodeURIComponent(service.name)}`} target="_blank" rel="noreferrer">Grafana dashboard ↗</a></p>
       )}
-      {command && <ServiceScale service={service} />}
+      {!viewer && command && <ServiceScale service={service} />}
       {command && <ServiceLogs service={service} />}
-      {service.status === "Running" && command && (
+      {(legacy || !viewer) && service.status === "Running" && command && (
         <details className="connection">
           <summary>Connect locally</summary>
           <p>Keep this command running, then open the health endpoint.</p>
@@ -211,8 +211,8 @@ function ServiceRow({ service }: { service: TrackedService }) {
   );
 }
 
-function App() {
-  const showEnvironment = useSyncExternalStore(subscribeToHash, getHash) === environmentHash;
+function App({ viewer, legacy }: { viewer: boolean; legacy: boolean }) {
+  const showEnvironment = useSyncExternalStore(subscribeToHash, getHash) === environmentHash && !viewer;
   const [serviceName, setServiceName] = useState("");
   const [filter, setFilter] = useState<Status | "all">("all");
   const [autoscaling, setAutoscaling] = useState<Scaling | null>(null);
@@ -234,7 +234,7 @@ function App() {
   const errorDetail = isAxiosError<{ detail?: unknown }>(createService.error)
     ? createService.error.response?.data.detail
     : undefined;
-  const workloads = services.data ?? [];
+  const workloads = services.isError ? [] : services.data ?? [];
   const visibleWorkloads = filter === "all" ? workloads : workloads.filter((service) => service.status === filter);
 
   return (
@@ -246,8 +246,8 @@ function App() {
         </a>
         <nav aria-label="Dashboard sections">
           <a href="#workloads" aria-current={showEnvironment ? undefined : "page"}><span aria-hidden="true">▤</span> Service catalog</a>
-          <a href="#create-service"><span aria-hidden="true">＋</span> Create service</a>
-          <a href={environmentHash} aria-current={showEnvironment ? "page" : undefined}>Environment Variables</a>
+          {!viewer && !legacy && <a href="#create-service"><span aria-hidden="true">＋</span> Create service</a>}
+          {!viewer && <a href={environmentHash} aria-current={showEnvironment ? "page" : undefined}>Environment Variables</a>}
         </nav>
         <div className="sidebar-footer"><span className="environment-dot" aria-hidden="true" /> Local Kubernetes · kind</div>
       </aside>
@@ -278,7 +278,7 @@ function App() {
           ))}
         </div>
 
-        <section id="create-service" className="panel create-panel" aria-labelledby="create-heading">
+        {!viewer && !legacy && <section id="create-service" className="panel create-panel" aria-labelledby="create-heading">
           <div className="panel-heading">
             <span className="tile-icon plus-icon" aria-hidden="true">+</span>
             <div>
@@ -326,14 +326,14 @@ function App() {
               </p>
             )}
             {createService.isSuccess && (
-              <p className="notice success" role="status">Created {createService.data.name}. <a href={createService.data.repository_url}>Open GitHub repository</a></p>
+              <p className="notice success" role="status">Created {createService.data.name}. {createService.data.repository_url && <a href={createService.data.repository_url}>Open GitHub repository</a>}</p>
             )}
             {generateServiceZip.isError && <p className="notice error" role="alert">Could not download the scaffold.</p>}
             {generateServiceZip.isSuccess && (
               <p className="notice success" role="status">Download started for {generateServiceZip.data.service_name}.zip.</p>
             )}
           </form>
-        </section>
+        </section>}
 
         <section id="workloads" className="panel catalog" aria-labelledby="workloads-heading">
           <header className="catalog-header">
@@ -366,7 +366,7 @@ function App() {
             <>
               <div className="workload-grid column-labels" aria-hidden="true"><span>Service</span><span>Cluster / namespace</span><span>Status</span></div>
               <ul className="workload-list">
-                {visibleWorkloads.map((service) => <ServiceRow key={service.id} service={service} />)}
+                {visibleWorkloads.map((service) => <ServiceRow viewer={viewer} legacy={legacy} key={service.id} service={service} />)}
               </ul>
             </>
           )}

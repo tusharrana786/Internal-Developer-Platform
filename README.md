@@ -1,5 +1,7 @@
 # Internal Developer Platform
 
+**Stage 14 changes setup.** Follow [team onboarding](#stage-14---multi-tenant-platform) before using the dashboard. Older unauthenticated API examples require a bearer token and team header. Shared ingress examples apply only to legacy workloads.
+
 The goal is a self-service **Create Service** workflow that creates a Git repository, scaffolds a FastAPI app, provisions a Kubernetes Deployment and ingress, configures monitoring, and deploys the service automatically.
 
 The platform runs locally and uses GitHub for service repositories, CI, and container images. React and Vite provide the UI, FastAPI exposes the API, and SQLAlchemy writes service metadata to PostgreSQL.
@@ -253,8 +255,27 @@ $base = "http://auth-service-demo.myplatform.local"
 1. **Plan database migrations before the schema evolves.** Startup currently creates missing tables. Configure the frontend API URL and backend CORS origin through environment settings if they need to differ from local defaults.
 2. **Finish catalog CRUD.** Add list, detail, update, and delete flows. Define how renaming and deleting a service affect its artifacts and Kubernetes workload.
 3. **Define artifact retention.** Return a download URL without exposing the server's absolute path and decide how generated files are retained and ignored by Git. One generated sample file is currently tracked.
+4. **Add authenticated access to team applications through Traefik.** Give each app a team-specific hostname such as `payment-api.payments.myplatform.local`. Authenticate each request and check access to the owning team before forwarding it. Update NetworkPolicy to allow Traefik to reach the application port while keeping direct cross-team traffic blocked. Verify that members can open the URL and unrelated users are denied before showing links in the catalog. Until then, use **Connect locally** for port forwarding.
 
 See [Service Generation API](service-generation-api.md) for the ZIP endpoints and [agent.md](agent.md) for contributor handoff notes.
+
+### Stage 14 multi-tenancy roadmap
+
+The current implementation supports trusted internal engineering teams. It needs further hardening before hosting mutually untrusted customers.
+
+| Capability | Current implementation | Future improvement |
+| --- | --- | --- |
+| Authentication | Static personal tokens | OpenID Connect (OIDC) and OAuth 2.0 with a provider such as Keycloak |
+| User management | Users configured in `.env` | Database-backed user management |
+| Authorization | Administrator, developer and viewer roles | Custom permissions |
+| Team membership | JSON field on each team | Dedicated membership table |
+| Application names | Globally unique | Unique within each team |
+| Resource allocation | Namespace quota ceilings | Capacity-aware allocation |
+| Monitoring | Team-scoped IDP status and logs | Tenant-isolated Grafana access |
+| Networking | Restricted ClusterIP services | Authenticated tenant ingress through Traefik, as described above |
+| CI/CD | Trusted shared runner | Isolated runners and credentials |
+| Team deletion | Guarded deletion of empty teams | Full application lifecycle management, including cleanup before team deletion |
+| Auditing | Limited activity tracking | User activity and audit logs |
 
 ## Stage 13 - CPU autoscaling
 
@@ -272,3 +293,45 @@ Select **Enable Autoscaling** when creating a service or downloading its ZIP. Fo
 The create and generate endpoints accept an optional field like `"autoscaling":{"min_replicas":2,"max_replicas":10,"target_cpu":70}`. The ZIP includes hpa.yaml when enabled. Use GET and PUT at `/services/{service_id}/autoscaling` to read and change the same settings. PUT `{"autoscaling":null}` to remove the platform HPA and keep the current count until you scale manually. The backend needs list, create, update and delete access to horizontalpodautoscalers and read/patch access to deployments.
 
 Watch with `kubectl --context kind-idp-cluster -n <namespace> get hpa -w`. Initial metrics may be unknown. Generate sustained traffic through the service ingress, then stop and allow several minutes for scale-down. Check `kubectl top pods -n <namespace>` if CPU stays below target. CI only updates the image. Avoid reapplying the initial replica count over a running HPA.
+
+## Stage 14 - Multi-tenant platform
+
+One shared kind cluster hosts a namespace per team. An administrator can onboard teams from the dashboard. The backend creates the teams table on startup. Existing catalog rows stay in the administrator-only **Legacy services** view. New applications belong to a team through their stored cluster context and namespace. Service names remain globally unique for the catalog and GitHub organization.
+
+### One-time platform setup
+
+1. Set up the backend virtual environment, PostgreSQL, Docker and the shared kind cluster as above. Set KIND_CLUSTER_NAME in IDP-Backend/.env. Use a [kind release with NetworkPolicy support](https://github.com/kubernetes-sigs/kind/releases/tag/v0.24.0) or an equivalent policy-enforcing cluster network. Do not install another CNI over a running one.
+2. From IDP-Backend run `venv/Scripts/python.exe verify_network.py` as the cluster operator. This creates two temporary namespaces and BusyBox pods, checks traffic before isolation, applies the production policy to one side, verifies allowed local traffic and blocked ingress and egress, then requests cleanup. If any check fails, keep provisioning disabled. After a pass set IDP_NETWORK_POLICY_VERIFIED=true. Repeat after network or cluster changes. This flag is an operator assertion.
+3. Generate a separate token for each person with `venv/Scripts/python.exe -c "import secrets; print(secrets.token_urlsafe(32))"`. Replace each placeholder below in the private backend .env. Use unique random tokens of at least 32 characters. Use Kubernetes usernames for people with direct cluster access. Never distribute the backend kubeconfig.
+
+```dotenv
+IDP_USERS={"operator":"<operator-token>","alice":"<alice-token>","bob":"<bob-token>"}
+IDP_ADMINS=["operator"]
+```
+
+4. Restart FastAPI after configuration changes. The dashboard uses a personal token kept in session storage. Serve over HTTPS outside localhost. GitHub seeding runs when configured. Leave both GitHub settings empty for local-only deployment. Keep the privileged self-hosted runner and workflow edits restricted to platform operators. Kubernetes RBAC cannot contain a user with access to host Docker or an administrator kubeconfig.
+5. Sign in as the operator, choose **Create Team**, enter a name, whole CPU cores and GiB, and assign at least one member. Use **Manage team** to replace memberships or budgets. Names are immutable. Removing a user from IDP_USERS revokes IDP access on restart. Also remove their memberships to revoke Kubernetes RoleBindings.
+
+### Exercise tenant isolation
+
+Create two teams with different members. Deploy from the first team. Switch to the second and verify that its catalog excludes the first application. The API accepts `Authorization: Bearer <personal-token>` and `X-Team: <name>` on service requests. GET /teams lists permitted teams. POST /teams and PUT /teams/{name} take the same body, for example
+
+```json
+{"name":"payments","cpu":4,"memory_gib":8,"members":{"alice":"developer","bob":"viewer"}}
+```
+
+- Viewers can read status, logs, scaling settings and environment variable names. Developers can also deploy, change scaling, write environment variables and generate scaffolds. Kubernetes Roles grant read access and developer scale and port-forward rights. The backend handles privileged writes. Neither Role grants Secrets access. Direct kubectl requires a separate authenticated Kubernetes identity.
+- Each app uses its own Secret and a namespace-local workload ServiceAccount with token mounting disabled. Tenant apps are ClusterIP only. Use **Connect locally** with authorized credentials. Only local pods and monitoring scrapes on TCP 9100 can enter. Egress permits local pods and CoreDNS. Keep the shared Prometheus and Grafana endpoints operator-only.
+- ResourceQuota caps aggregate CPU and memory requests and limits. LimitRange sets per-container defaults and maxima. With 4 cores and 8 GiB, eight default 500m/256Mi containers reach the CPU limit. A ninth replica can remain pending. Check ReplicaSet events and leave headroom for rolling updates. [Quotas cap consumption](https://kubernetes.io/docs/concepts/policy/resource-quotas/) and do not reserve capacity. Keep total budgets within allocatable resources after system overhead.
+- DELETE /teams/{name}?confirm={name} requires an administrator. The UI requires typing the exact name. Deletion refuses tracked apps, common workloads, Secrets, PVCs and non-system ConfigMaps. It checks namespace ownership and UID. Use dedicated platform-managed namespaces only. Custom resources and other remaining contents are destroyed with the namespace. The catalog has no app removal flow yet, so populated teams cannot be retired through the dashboard alone. Archives and external repositories are retained.
+
+Run the backend suite from IDP-Backend with `venv/Scripts/python.exe -m unittest discover -s tests`. The suite uses SQLite and mocked cluster clients. For a live check, adapt these commands to the teams and identities you created.
+
+```powershell
+kubectl --context kind-idp-cluster -n idp-team-payments describe quota budget
+kubectl --context kind-idp-cluster -n idp-team-payments auth can-i list pods --as=alice
+kubectl --context kind-idp-cluster -n idp-team-payments auth can-i get secrets --as=alice
+kubectl --context kind-idp-cluster -n idp-team-analytics auth can-i list pods --as=alice
+```
+
+Expect yes, no and no for a developer assigned only to payments with no other grants.

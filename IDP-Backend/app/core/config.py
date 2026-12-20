@@ -10,6 +10,9 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    idp_users: dict[str, SecretStr] = {}
+    idp_admins: list[str] = []
+    idp_network_policy_verified: bool = False
     app_name: str = "Internal Development Platform"
     database_url: SecretStr
     kind_cluster_name: str = "kind"

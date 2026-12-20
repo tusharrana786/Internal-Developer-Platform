@@ -38,6 +38,24 @@ class CreateServiceTests(TestCase):
         self.core.list_namespaced_pod.return_value = client.V1PodList(items=[])
         self.payload = CreateServiceRequest(name="auth-service", runtime="fastapi")
 
+    def test_team_workload_does_not_own_namespace(self):
+        self.db.info["scope"] = {"namespace": "idp-team-edge", "context": "kind-dev", "uid": "abc"}
+        self.core.create_namespaced_service.side_effect = ApiException(status=403)
+        with self.assertRaises(WorkloadError):
+            create_service(self.db, self.payload, "dev")
+        self.apps.delete_namespaced_deployment.assert_called_once()
+        self.core.create_namespace.assert_not_called()
+        self.core.delete_namespace.assert_not_called()
+        self.core.create_namespaced_service.side_effect = None
+        result = create_service(self.db, self.payload, "dev")
+        self.assertEqual(result["namespace"], "idp-team-edge")
+        self.assertIsNone(result["url"])
+        self.networking.create_namespaced_ingress.assert_not_called()
+        pod = self.apps.create_namespaced_deployment.call_args.args[1]["spec"]["template"]["spec"]
+        self.assertFalse(pod["automountServiceAccountToken"])
+        self.assertEqual(pod["serviceAccountName"], "workload")
+        self.assertTrue((generator.GENERATED_DIR / "_teams/abc/auth-service.zip").exists())
+
     def test_autoscaling_provision_and_manual_guard(self):
         from app.services.kubernetes import ScalingConflict
         from unittest.mock import MagicMock

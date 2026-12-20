@@ -91,3 +91,5 @@ docker-data/
 # =========================
 *.secret.yaml
 kubeconfig
+
+IDP-Backend/generated/_teams/

@@ -6,3 +6,8 @@ export const axiosInstance = axios.create({
     "Content-Type": "application/json",
   },
 });
+axiosInstance.interceptors.request.use(config => {
+  config.headers.Authorization = "Bearer " + sessionStorage.getItem("token");
+  config.headers["X-Team"] = sessionStorage.getItem("team") ?? "";
+  return config;
+});

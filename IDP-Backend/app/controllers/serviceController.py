@@ -5,10 +5,10 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.db.dependencies import get_db
 from app.schemas.service import ScalingOptions, CreateServiceRequest, GenerateServiceRequest, ScaleServiceRequest, ServiceName
-from app.services.generator import GENERATED_DIR, generate_fastapi_service
+from app.services.generator import generate_fastapi_service
 from app.services.github import GitHubProvisioner, RepositoryError, RepositoryExistsError
 from app.services.kubernetes import ScalingConflict, configure_scaling, DeploymentNotFoundError, WorkloadError
-from app.services.service import get_workload_reference, DuplicateServiceError, create_service, get_service_logs, list_services, scale_service
+from app.services.service import artifact_directory, get_workload_reference, DuplicateServiceError, create_service, get_service_logs, list_services, scale_service
 
 router = APIRouter()
 
@@ -51,9 +51,12 @@ def create_service_endpoint(
     db: Session = Depends(get_db),
 ):
     token = settings.github_provisioning_token
-    if not settings.github_organization or not token or not token.get_secret_value():
+    if not settings.github_organization and not token:
+        github = None
+    elif not settings.github_organization or not token or not token.get_secret_value():
         raise HTTPException(status_code=503, detail="Configure GitHub organization and provisioning token on the backend.")
-    github = GitHubProvisioner(settings.github_organization, token.get_secret_value())
+    else:
+        github = GitHubProvisioner(settings.github_organization, token.get_secret_value())
     try:
         return create_service(db=db, payload=payload, cluster=settings.kind_cluster_name, github=github)
     except DuplicateServiceError as exc:
@@ -66,9 +69,9 @@ def create_service_endpoint(
 
 @router.post("/services/generate")
 def generate_service_endpoint(
-    payload: GenerateServiceRequest,
+    payload: GenerateServiceRequest, db: Session = Depends(get_db),
 ):
-    zip_path = generate_fastapi_service(payload.name, payload.autoscaling)
+    zip_path = generate_fastapi_service(payload.name, payload.autoscaling, directory=artifact_directory(db))
     return {
         "service_name": payload.name,
         "download_url": f"/services/download/{payload.name}",
@@ -77,8 +80,8 @@ def generate_service_endpoint(
 
 
 @router.get("/services/download/{service_name}")
-def download_service_zip(service_name: ServiceName):
-    zip_path = GENERATED_DIR / f"{service_name}.zip"
+def download_service_zip(service_name: ServiceName, db: Session = Depends(get_db)):
+    zip_path = artifact_directory(db) / f"{service_name}.zip"
     if zip_path.is_symlink() or not zip_path.is_file():
         raise HTTPException(status_code=404, detail="Generated service zip not found")
     return FileResponse(

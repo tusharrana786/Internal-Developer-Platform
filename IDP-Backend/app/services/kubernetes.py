@@ -53,9 +53,9 @@ def run_command(*argv: str, timeout: int = 30) -> str:
 
 
 @contextmanager
-def deploy_service(name: str, archive: Path, cluster: str):
+def deploy_service(name: str, archive: Path, cluster: str, team_namespace=None):
     workload_id = uuid4().hex
-    namespace = f"idp-{workload_id}"
+    namespace = team_namespace or f"idp-{workload_id}"
     image = f"{name}:idp-{workload_id}"
     context = f"kind-{cluster}"
     try:
@@ -65,21 +65,22 @@ def deploy_service(name: str, archive: Path, cluster: str):
         raise WorkloadError(f"Could not load Kubernetes context {context}.") from exc
 
     with api_client:
-        with provision_workload(api_client, archive, name, cluster, namespace, image):
+        with provision_workload(api_client, archive, name, cluster, namespace, image, shared=bool(team_namespace)):
             yield {
                 "context": context,
                 "namespace": namespace,
                 "deployment_name": name,
                 "service_name": name,
-                "url": f"http://{name}.{SERVICE_DOMAIN}",
+                "url": None if team_namespace else f"http://{name}.{SERVICE_DOMAIN}",
                 "image": image,
             }
 
 
 @contextmanager
-def provision_workload(api_client, archive: Path, name: str, cluster: str, namespace: str, image: str):
+def provision_workload(api_client, archive: Path, name: str, cluster: str, namespace: str, image: str, *, shared=False):
     core = client.CoreV1Api(api_client)
     apps = client.AppsV1Api(api_client)
+    created = []
     namespace_attempted = False
     build_attempted = False
 
@@ -98,40 +99,59 @@ def provision_workload(api_client, archive: Path, name: str, cluster: str, names
             build_attempted = True
             run_command("docker", "build", "--tag", image, str(build_context), timeout=600)
             run_command("kind", "load", "docker-image", image, f"--name={cluster}", timeout=180)
-            namespace_attempted = True
-            core.create_namespace(
-                client.V1Namespace(metadata=client.V1ObjectMeta(name=namespace)),
-                _request_timeout=WRITE_TIMEOUT,
-            )
+            if shared:
+                pod = deployment["spec"]["template"]["spec"]
+                pod.update(serviceAccountName="workload", automountServiceAccountToken=False)
+                pod["securityContext"] = {"runAsNonRoot": True, "runAsUser": 10001,
+                                          "seccompProfile": {"type": "RuntimeDefault"}}
+                pod["containers"][0]["securityContext"] = {
+                    "allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]},
+                }
+            else:
+                core.create_namespace(
+                    client.V1Namespace(metadata=client.V1ObjectMeta(name=namespace)),
+                    _request_timeout=WRITE_TIMEOUT,
+                )
+                namespace_attempted = True
             apps.create_namespaced_deployment(namespace, deployment, _request_timeout=WRITE_TIMEOUT)
+            created.append(apps.delete_namespaced_deployment)
             if f"{name}/hpa.yaml" in scaffold.namelist():
                 client.AutoscalingV2Api(api_client).create_namespaced_horizontal_pod_autoscaler(
                     namespace, yaml.safe_load(scaffold.read(f"{name}/hpa.yaml")), _request_timeout=WRITE_TIMEOUT,
                 )
+                created.append(client.AutoscalingV2Api(api_client).delete_namespaced_horizontal_pod_autoscaler)
             core.create_namespaced_service(namespace, service, _request_timeout=WRITE_TIMEOUT)
-            client.NetworkingV1Api(api_client).create_namespaced_ingress(
-                namespace,
-                {
-                    "metadata": {"name": name},
-                    "spec": {
-                        "ingressClassName": INGRESS_CLASS,
-                        "rules": [{
-                            "host": f"{name}.{SERVICE_DOMAIN}",
-                            "http": {"paths": [{
-                                "path": "/",
-                                "pathType": "Prefix",
-                                "backend": {"service": {
-                                    "name": name,
-                                    "port": {"number": service["spec"]["ports"][0]["port"]},
-                                }},
-                            }]},
-                        }],
+            created.append(core.delete_namespaced_service)
+            if not shared:
+                client.NetworkingV1Api(api_client).create_namespaced_ingress(
+                    namespace,
+                    {
+                        "metadata": {"name": name},
+                        "spec": {
+                            "ingressClassName": INGRESS_CLASS,
+                            "rules": [{
+                                "host": f"{name}.{SERVICE_DOMAIN}",
+                                "http": {"paths": [{
+                                    "path": "/",
+                                    "pathType": "Prefix",
+                                    "backend": {"service": {
+                                        "name": name,
+                                        "port": {"number": service["spec"]["ports"][0]["port"]},
+                                    }},
+                                }]},
+                            }],
+                        },
                     },
-                },
-                _request_timeout=WRITE_TIMEOUT,
-            )
+                    _request_timeout=WRITE_TIMEOUT,
+                )
         yield
     except Exception as exc:
+        if shared:
+            for remove in reversed(created):
+                try:
+                    remove(name, namespace, _request_timeout=WRITE_TIMEOUT)
+                except KUBERNETES_ERRORS:
+                    logger.exception("Failed to roll back %s/%s", namespace, name)
         if namespace_attempted:
             delete_namespace(core, namespace)
         if build_attempted:
@@ -175,11 +195,15 @@ def scale_deployment(context: str, namespace: str, name: str, replicas: int) -> 
         raise WorkloadError("Could not scale the Deployment in Kubernetes.") from exc
 
 
+def secret_name(namespace, name):
+    return f"{name}-environment" if namespace.startswith("idp-team-") else ENVIRONMENT_SECRET
+
+
 def environment_variable_names(context: str, namespace: str, name: str) -> list[str]:
     try:
         with config.new_client_from_config(context=context, persist_config=False) as api_client:
             secret = client.CoreV1Api(api_client).read_namespaced_secret(
-                ENVIRONMENT_SECRET, namespace, _request_timeout=READ_TIMEOUT,
+                secret_name(namespace, name), namespace, _request_timeout=READ_TIMEOUT,
             )
             return sorted(secret.data or {})
     except KUBERNETES_ERRORS as exc:
@@ -198,7 +222,7 @@ def save_environment_variables(
             apps = client.AppsV1Api(api_client)
             apps.read_namespaced_deployment(name, namespace, _request_timeout=READ_TIMEOUT)
             data = {key: b64encode(value.encode("utf-8")).decode("ascii") for key, value in variables.items()}
-            secret = save_environment_secret(core, namespace, data)
+            secret = save_environment_secret(core, namespace, data, secret_name(namespace, name))
             names = sorted(secret.data)
             environment = [
                 {
@@ -206,7 +230,7 @@ def save_environment_variables(
                     "value": None,
                     "valueFrom": {
                         "$patch": "replace",
-                        "secretKeyRef": {"name": ENVIRONMENT_SECRET, "key": key},
+                        "secretKeyRef": {"name": secret_name(namespace, name), "key": key},
                     },
                 }
                 for key in names
@@ -228,13 +252,13 @@ def save_environment_variables(
         raise WorkloadError("Kubernetes could not complete the update. Submit again to retry.") from None
 
 
-def save_environment_secret(core, namespace: str, data: dict[str, str]):
+def save_environment_secret(core, namespace: str, data: dict[str, str], key):
     patch_options = {
         "_content_type": "application/merge-patch+json",
         "_request_timeout": WRITE_TIMEOUT,
     }
     try:
-        return core.patch_namespaced_secret(ENVIRONMENT_SECRET, namespace, {"data": data}, **patch_options)
+        return core.patch_namespaced_secret(key, namespace, {"data": data}, **patch_options)
     except ApiException as exc:
         if exc.status != 404:
             raise
@@ -243,7 +267,7 @@ def save_environment_secret(core, namespace: str, data: dict[str, str]):
         return core.create_namespaced_secret(
             namespace,
             client.V1Secret(
-                metadata=client.V1ObjectMeta(name=ENVIRONMENT_SECRET),
+                metadata=client.V1ObjectMeta(name=key),
                 type="Opaque",
                 data=data,
             ),
@@ -252,7 +276,7 @@ def save_environment_secret(core, namespace: str, data: dict[str, str]):
     except ApiException as exc:
         if exc.status != 409:
             raise
-    return core.patch_namespaced_secret(ENVIRONMENT_SECRET, namespace, {"data": data}, **patch_options)
+    return core.patch_namespaced_secret(key, namespace, {"data": data}, **patch_options)
 
 
 def workload_status(

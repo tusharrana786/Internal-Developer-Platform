@@ -1,6 +1,6 @@
 from typing import Optional
 
-from sqlalchemy import ForeignKey, String
+from sqlalchemy import JSON, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.database import Base
@@ -43,3 +43,15 @@ class ServiceRepository(Base):
 
     service_id: Mapped[int] = mapped_column(ForeignKey("services.id"), primary_key=True)
     url: Mapped[str] = mapped_column(String(255))
+
+
+class Team(Base):
+    __tablename__ = "teams"
+
+    name: Mapped[str] = mapped_column(String(50), primary_key=True)
+    namespace: Mapped[str] = mapped_column(String(63), unique=True)
+    uid: Mapped[str] = mapped_column(String(64), unique=True)
+    context: Mapped[str] = mapped_column(String(255))
+    cpu: Mapped[int]
+    memory_gib: Mapped[int]
+    members: Mapped[dict] = mapped_column(JSON)

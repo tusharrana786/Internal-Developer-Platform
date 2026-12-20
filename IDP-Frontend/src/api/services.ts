@@ -9,8 +9,8 @@ type CreatedService = {
   deployment_name: string;
   service_name: string;
   image: string;
-  repository_url: string;
-  url: string;
+  repository_url: string | null;
+  url: string | null;
   status: "Pending";
 };
 
